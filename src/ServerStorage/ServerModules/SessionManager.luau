@@ -103,6 +103,33 @@ export type ClientComponentMeta = {
 	tooltip_key: string?,
 }
 
+export type PersistedScenarioRecord = {
+	bestScore: number,
+	passedFree: boolean,
+	passedExam: boolean,
+	attempts: number,
+}
+
+export type PlayerProgressProvider = (
+	userId: number
+) -> {
+	completedScenarios: { [string]: PersistedScenarioRecord },
+}?
+
+export type ClientScenarioSummary = {
+	scenario_id: string,
+	scenario_type: SOPValidator.ScenarioType,
+	tier: "FREE" | "PRO",
+	difficulty: number,
+	title_key: string,
+	exam_time_sec: number,
+	completed: boolean,
+	best_score: number,
+	passed_free: boolean,
+	passed_exam: boolean,
+	attempts: number,
+}
+
 export type ClientSessionInit = {
 	ok: boolean,
 	err_key: string?,
@@ -118,6 +145,7 @@ export type ClientSessionInit = {
 	red_herring_cue_keys: { string }?,
 	bench_view: ClientBenchView?,
 	components_meta: { [string]: ClientComponentMeta }?,
+	scenario_catalog: { ClientScenarioSummary }?,
 }
 
 export type ActionResponse = {
@@ -168,6 +196,7 @@ export type SessionReport = {
 	failed_checks: { string }?,
 	missing_step_count: number?,
 	fail_reason_key: string?,
+	next_scenario_id: string?,
 	violation_log: { SOPValidator.Violation }?,
 	edu_summary_key: string?,
 	disclaimer_key: string,
@@ -182,7 +211,9 @@ local DISCLAIMER_KEY = "UI_DISCLAIMER_NOT_CERT"
 
 local SessionManager = {}
 local activeSessions: { [number]: PlayerSession } = {}
+local completedScenarios: { [number]: { [string]: boolean } } = {}
 local injectedCatalog: DataCatalog? = nil
+local progressProvider: PlayerProgressProvider? = nil
 
 local function cloneStringArray(src: { string }?): { string }
 	local out: { string } = {}
@@ -972,6 +1003,30 @@ local function isScenarioFixed(session: PlayerSession, scenario: ScenarioDef, ca
 	return fixed
 end
 
+local function getOrderedScenarioIds(catalog: DataCatalog): { string }
+	local ids: { string } = {}
+	for sid in catalog.Scenarios do
+		table.insert(ids, sid)
+	end
+	table.sort(ids, function(a: string, b: string): boolean
+		local pa, na = string.match(a, "^(%a+)_(%d+)$")
+		local pb, nb = string.match(b, "^(%a+)_(%d+)$")
+		if pa ~= nil and pb ~= nil and pa == pb and na ~= nil and nb ~= nil then
+			return (tonumber(na) or 0) < (tonumber(nb) or 0)
+		end
+		if pa ~= nil and pb ~= nil and pa ~= pb then
+			if pa == "FREE" then
+				return true
+			elseif pb == "FREE" then
+				return false
+			end
+			return pa < pb
+		end
+		return a < b
+	end)
+	return ids
+end
+
 local function buildCompletionReport(session: PlayerSession, scenario: ScenarioDef, catalog: DataCatalog): SessionReport
 	local rootCause = if scenario.root_cause_id ~= nil then catalog.RootCauses[scenario.root_cause_id] else nil
 	local evalResult = SOPValidator.EvaluateCompletion({
@@ -993,6 +1048,32 @@ local function buildCompletionReport(session: PlayerSession, scenario: ScenarioD
 	cancelExamTimer(session)
 	clearExamAttribute(Players:GetPlayerByUserId(session.user_id))
 
+	if evalResult.passed then
+		local playerDone = completedScenarios[session.user_id]
+		if playerDone == nil then
+			playerDone = {}
+			completedScenarios[session.user_id] = playerDone
+		end
+		playerDone[session.scenario_id] = true
+	end
+
+	local nextScenarioId: string? = nil
+	if evalResult.passed then
+		local ids = getOrderedScenarioIds(catalog)
+		for idx, sid in ids do
+			if sid == session.scenario_id then
+				local candidate = ids[idx + 1]
+				if candidate ~= nil then
+					local nextSc = catalog.Scenarios[candidate]
+					if nextSc ~= nil and nextSc.tier == "FREE" then
+						nextScenarioId = candidate
+					end
+				end
+				break
+			end
+		end
+	end
+
 	local failReasonKey = evalResult.fail_reason_key
 	if failReasonKey == nil and session.timed_out then
 		failReasonKey = "UI_EXAM_FAIL_TIMEOUT"
@@ -1009,10 +1090,42 @@ local function buildCompletionReport(session: PlayerSession, scenario: ScenarioD
 		failed_checks = evalResult.failed_checks,
 		missing_step_count = #evalResult.missing_actions,
 		fail_reason_key = failReasonKey,
+		next_scenario_id = nextScenarioId,
 		violation_log = cloneViolationLog(session.violation_log),
 		edu_summary_key = scenario.edu_summary_key,
 		disclaimer_key = evalResult.disclaimer_key,
 	}
+end
+
+local function buildClientScenarioCatalog(userId: number, catalog: DataCatalog): { ClientScenarioSummary }
+	local summaries: { ClientScenarioSummary } = {}
+	local playerDone = completedScenarios[userId]
+	local persistedProfile = if progressProvider ~= nil then progressProvider(userId) else nil
+	local persistedMap = if persistedProfile ~= nil then persistedProfile.completedScenarios else nil
+
+	for _, sid in getOrderedScenarioIds(catalog) do
+		local sc = catalog.Scenarios[sid]
+		if sc ~= nil then
+			local persisted = if persistedMap ~= nil then persistedMap[sid] else nil
+			local passedFree = if persisted ~= nil then persisted.passedFree == true else false
+			local passedExam = if persisted ~= nil then persisted.passedExam == true else false
+			local sessionDone = playerDone ~= nil and playerDone[sid] == true
+			table.insert(summaries, {
+				scenario_id = sid,
+				scenario_type = sc.scenario_type,
+				tier = sc.tier,
+				difficulty = sc.difficulty,
+				title_key = sc.title_key,
+				exam_time_sec = resolveExamTimeLimit(sc),
+				completed = passedFree or passedExam or sessionDone,
+				best_score = if persisted ~= nil then persisted.bestScore else 0,
+				passed_free = passedFree or (sessionDone and not passedExam),
+				passed_exam = passedExam,
+				attempts = if persisted ~= nil then persisted.attempts else 0,
+			})
+		end
+	end
+	return summaries
 end
 
 local function buildClientComponentsMeta(
@@ -1070,11 +1183,20 @@ local function buildClientSessionInit(
 		red_herring_cue_keys = cueKeys,
 		bench_view = buildClientBenchView(session.state),
 		components_meta = buildClientComponentsMeta(catalog, session.state),
+		scenario_catalog = buildClientScenarioCatalog(session.user_id, catalog),
 	}
+end
+
+function SessionManager.GetClientScenarioCatalog(player: Player): { ClientScenarioSummary }
+	return buildClientScenarioCatalog(player.UserId, getDataCatalog())
 end
 
 function SessionManager.SetDataCatalog(catalog: DataCatalog?)
 	injectedCatalog = catalog
+end
+
+function SessionManager.SetPlayerProgressProvider(provider: PlayerProgressProvider?)
+	progressProvider = provider
 end
 
 function SessionManager.StartSession(
@@ -1559,11 +1681,16 @@ function SessionManager.EndSession(player: Player)
 	clearExamAttribute(player)
 end
 
+function SessionManager.ClearPlayerProgress(player: Player)
+	completedScenarios[player.UserId] = nil
+end
+
 function SessionManager.EndAllSessions()
 	for userId, session in activeSessions do
 		cancelExamTimer(session)
 		activeSessions[userId] = nil
 	end
+	table.clear(completedScenarios)
 end
 
 return table.freeze(SessionManager)

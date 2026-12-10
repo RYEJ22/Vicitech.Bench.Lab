@@ -47,7 +47,7 @@ end
 local localPlayer = Players.LocalPlayer
 local playerGui = localPlayer:WaitForChild("PlayerGui")
 local remotesFolder = ReplicatedStorage:WaitForChild("Remotes")
-local BenchStartSession = remotesFolder:WaitForChild("BenchStartSession") :: RemoteEvent
+local SelectScenario = remotesFolder:WaitForChild("SelectScenario") :: RemoteEvent
 local BenchRequestSync = remotesFolder:WaitForChild("BenchRequestSync") :: RemoteEvent
 local RestartSession = remotesFolder:WaitForChild("RestartSession") :: RemoteEvent
 local InstallComponent = remotesFolder:WaitForChild("InstallComponent") :: RemoteEvent
@@ -441,6 +441,14 @@ local mainMenuOverlay: MainMenuOverlay.MainMenuHandle
 
 local resultModal = ResultModal.Create(screenGui, {
 	onRestart = triggerSessionRestart,
+	onNextScenario = function(nextScenarioId: string)
+		debugLog(`[HUDController] Advancing to next scenario: {nextScenarioId} ({currentMode})`)
+		isVerified = false
+		localPlayer:SetAttribute(ATTR_SELECTED_PART, "")
+		localPlayer:SetAttribute(ATTR_DIAG_TOOL, "")
+		diagnosticToolbar.ClearTool()
+		SelectScenario:FireServer(nextScenarioId, if currentMode == "EXAM" then "EXAM" else "FREE")
+	end,
 	onMainMenu = function()
 		menuActive = true
 		hudRoot.Visible = false
@@ -467,7 +475,7 @@ mainMenuOverlay = MainMenuOverlay.Create(screenGui, {
 		diagnosticToolbar.SetVisible(true)
 		hudRoot.Visible = true
 		checklistSidebar.SetVisible(true)
-		BenchStartSession:FireServer(scenarioId, mode)
+		SelectScenario:FireServer(scenarioId, if mode == "EXAM" then "EXAM" else "FREE")
 	end,
 	onClickSound = function()
 		SoundFeedback.PlayClick()
@@ -802,6 +810,9 @@ trackConnection(BenchStateUpdate.OnClientEvent:Connect(function(eventType: unkno
 		hasReceivedSession = true
 		isVerified = false
 		debugLog(`[HUDController] SESSION_STARTED received: scenario={tostring(payload.scenario_id)}`)
+		if typeof(payload.scenario_catalog) == "table" then
+			mainMenuOverlay.SetScenarios(payload.scenario_catalog :: { MainMenuOverlay.ScenarioSummary })
+		end
 		if typeof(payload.components_meta) == "table" then
 			componentsTable =
 				payload.components_meta :: { [string]: { name: string?, category: string?, tooltip_key: string? } }
@@ -897,6 +908,9 @@ trackConnection(BenchStateUpdate.OnClientEvent:Connect(function(eventType: unkno
 			cancelExamCountdown()
 			isVerified = payload.passed == true
 			checklistSidebar.UpdateState(lastBenchView, isVerified)
+			if payload.passed == true and typeof(payload.scenario_id) == "string" then
+				mainMenuOverlay.MarkCompleted(payload.scenario_id)
+			end
 			if payload.passed == true then
 				SoundFeedback.PlaySnapSuccess()
 			else
@@ -906,6 +920,10 @@ trackConnection(BenchStateUpdate.OnClientEvent:Connect(function(eventType: unkno
 		elseif typeof(payload.err_key) == "string" then
 			SoundFeedback.PlayWarningBuzzer()
 			showToast(UITheme.Localize(payload.err_key), WARNING)
+		end
+	elseif eventType == "PROFILE_SUMMARY" then
+		if typeof(payload.scenario_catalog) == "table" then
+			mainMenuOverlay.SetScenarios(payload.scenario_catalog :: { MainMenuOverlay.ScenarioSummary })
 		end
 	end
 end))

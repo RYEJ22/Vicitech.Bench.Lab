@@ -149,6 +149,16 @@ local FALLBACK_LOC: { [string]: string } = {
 	DIAG_MM_UNPOWERED_SAFE = "Daya MATI (Aman) — Semua jalur terbaca 0.00 V.",
 	DIAG_MM_NOMINAL = "Tegangan jalur daya berada dalam batas normal.",
 	DIAG_MM_ZERO_FAULT = "Terbaca 0.00 V saat daya aktif — indikasi kerusakan PSU atau jalur daya.",
+	UI_BTN_NEXT_SCENARIO = "Lanjut Skenario Berikutnya",
+	UI_MENU_SCENARIO_HEADER = "Pilih Skenario Praktikum (FREE_01 - FREE_20)",
+	UI_MENU_MODE_FREE = "Mode Latihan (FREE)",
+	UI_MENU_MODE_EXAM_SHORT = "Mode Ujian (EXAM)",
+	UI_DIFFICULTY_PREFIX = "Level",
+	UI_SCENARIO_DONE = "Selesai",
+	UI_SCENARIO_PENDING = "Belum",
+	UI_BADGE_PASSED = "PASSED",
+	UI_BADGE_EXAM = "EXAM",
+	UI_BEST_SCORE_SHORT = "Skor",
 }
 
 local FORBIDDEN_TOKENS = {

@@ -10,6 +10,7 @@ local UITheme = require(script.Parent.UITheme)
 export type ResultCallbacks = {
 	onRestart: () -> (),
 	onMainMenu: () -> (),
+	onNextScenario: ((nextScenarioId: string) -> ())?,
 	onClickSound: () -> (),
 }
 
@@ -26,6 +27,7 @@ local ResultModal = {}
 
 function ResultModal.Create(parentGui: ScreenGui, callbacks: ResultCallbacks): ResultModalHandle
 	local connections: { RBXScriptConnection } = {}
+	local currentNextScenarioId: string? = nil
 
 	local backdrop = Instance.new("Frame")
 	backdrop.Name = "ResultModalBackdrop"
@@ -173,37 +175,64 @@ function ResultModal.Create(parentGui: ScreenGui, callbacks: ResultCallbacks): R
 	actionsRow.BackgroundTransparency = 1
 	actionsRow.ZIndex = 17
 
+	local actionsLayout = Instance.new("UIListLayout")
+	actionsLayout.FillDirection = Enum.FillDirection.Horizontal
+	actionsLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+	actionsLayout.VerticalAlignment = Enum.VerticalAlignment.Center
+	actionsLayout.Padding = UDim.new(0.02, 0)
+	actionsLayout.Parent = actionsRow
+
 	local retryButton = Instance.new("TextButton")
 	retryButton.Name = "RetrySessionButton"
-	retryButton.Size = UDim2.fromScale(0.48, 1)
+	retryButton.LayoutOrder = 1
+	retryButton.Size = UDim2.fromScale(0.49, 1)
 	retryButton.BackgroundColor3 = Colors.ACCENT
 	retryButton.AutoButtonColor = true
 	retryButton.Font = Enum.Font.GothamBold
 	retryButton.Text = UITheme.Localize("UI_BTN_RETRY_SESSION")
 	retryButton.TextColor3 = Colors.INK
 	retryButton.TextScaled = true
+	retryButton.TextWrapped = true
 	retryButton.ZIndex = 18
 	UITheme.AddCorner(retryButton, 8)
-	UITheme.AddMinTouchConstraint(retryButton, 100, 44)
-	UITheme.AddTextLimit(retryButton, 12, 17)
+	UITheme.AddMinTouchConstraint(retryButton, 90, 44)
+	UITheme.AddTextLimit(retryButton, 11, 16)
 	retryButton.Parent = actionsRow
+
+	local nextScenarioButton = Instance.new("TextButton")
+	nextScenarioButton.Name = "NextScenarioButton"
+	nextScenarioButton.LayoutOrder = 2
+	nextScenarioButton.Size = UDim2.fromScale(0.32, 1)
+	nextScenarioButton.BackgroundColor3 = Colors.SUCCESS
+	nextScenarioButton.AutoButtonColor = true
+	nextScenarioButton.Font = Enum.Font.GothamBold
+	nextScenarioButton.Text = UITheme.Localize("UI_BTN_NEXT_SCENARIO")
+	nextScenarioButton.TextColor3 = Colors.INK
+	nextScenarioButton.TextScaled = true
+	nextScenarioButton.TextWrapped = true
+	nextScenarioButton.Visible = false
+	nextScenarioButton.ZIndex = 18
+	UITheme.AddCorner(nextScenarioButton, 8)
+	UITheme.AddMinTouchConstraint(nextScenarioButton, 90, 44)
+	UITheme.AddTextLimit(nextScenarioButton, 10, 15)
+	nextScenarioButton.Parent = actionsRow
 
 	local mainMenuButton = Instance.new("TextButton")
 	mainMenuButton.Name = "MainMenuButton"
-	mainMenuButton.AnchorPoint = Vector2.new(1, 0)
-	mainMenuButton.Position = UDim2.fromScale(1, 0)
-	mainMenuButton.Size = UDim2.fromScale(0.48, 1)
+	mainMenuButton.LayoutOrder = 3
+	mainMenuButton.Size = UDim2.fromScale(0.49, 1)
 	mainMenuButton.BackgroundColor3 = Colors.SURFACE_ALT
 	mainMenuButton.AutoButtonColor = true
 	mainMenuButton.Font = Enum.Font.GothamBold
 	mainMenuButton.Text = UITheme.Localize("UI_BTN_MAIN_MENU")
 	mainMenuButton.TextColor3 = Colors.INK
 	mainMenuButton.TextScaled = true
+	mainMenuButton.TextWrapped = true
 	mainMenuButton.ZIndex = 18
 	UITheme.AddCorner(mainMenuButton, 8)
 	UITheme.AddStroke(mainMenuButton, Colors.BORDER, 1.5)
-	UITheme.AddMinTouchConstraint(mainMenuButton, 100, 44)
-	UITheme.AddTextLimit(mainMenuButton, 12, 17)
+	UITheme.AddMinTouchConstraint(mainMenuButton, 90, 44)
+	UITheme.AddTextLimit(mainMenuButton, 11, 16)
 	mainMenuButton.Parent = actionsRow
 
 	actionsRow.Parent = card
@@ -310,6 +339,18 @@ function ResultModal.Create(parentGui: ScreenGui, callbacks: ResultCallbacks): R
 		disclaimerLabel.Text = UITheme.Localize(
 			if typeof(payload.disclaimer_key) == "string" then payload.disclaimer_key else "UI_DISCLAIMER_NOT_CERT"
 		)
+
+		local nextId = if passed
+				and typeof(payload.next_scenario_id) == "string"
+				and payload.next_scenario_id ~= ""
+			then payload.next_scenario_id
+			else nil
+		currentNextScenarioId = nextId
+		local showNext = nextId ~= nil and callbacks.onNextScenario ~= nil
+		nextScenarioButton.Visible = showNext
+		retryButton.Size = UDim2.fromScale(if showNext then 0.32 else 0.49, 1)
+		mainMenuButton.Size = UDim2.fromScale(if showNext then 0.32 else 0.49, 1)
+
 		backdrop.Visible = true
 	end
 
@@ -327,6 +368,18 @@ function ResultModal.Create(parentGui: ScreenGui, callbacks: ResultCallbacks): R
 			callbacks.onClickSound()
 			hide()
 			callbacks.onRestart()
+		end)
+	)
+
+	table.insert(
+		connections,
+		nextScenarioButton.Activated:Connect(function()
+			callbacks.onClickSound()
+			local nextId = currentNextScenarioId
+			hide()
+			if nextId ~= nil and callbacks.onNextScenario ~= nil then
+				callbacks.onNextScenario(nextId)
+			end
 		end)
 	)
 
