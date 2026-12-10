@@ -15,7 +15,6 @@ local AnalyticsTracker = require(script.Parent:WaitForChild("AnalyticsTracker"))
 local DiagnosticService = require(script.Parent:WaitForChild("DiagnosticService"))
 local PlayerDataService = require(script.Parent:WaitForChild("PlayerDataService"))
 local ServerModules = ServerStorage:WaitForChild("ServerModules")
-local SOPValidator = require(ServerModules:WaitForChild("SOPValidator"))
 local SessionManager = require(ServerModules:WaitForChild("SessionManager"))
 
 SessionManager.SetPlayerProgressProvider(function(userId: number)
@@ -35,7 +34,7 @@ type RateBucket = {
 	dropped_total: number,
 }
 
-local DEBUG_MODE = true
+local DEBUG_MODE = false
 local MAX_ACTIONS_PER_SEC = 5
 local WINDOW_SEC = 1.0
 local MAX_STRING_LEN = 64
@@ -44,7 +43,6 @@ local DEFAULT_SCENARIO_ID = "FREE_01"
 local DEFAULT_MODE: SessionMode = "PRACTICE"
 local SOCKET_TAG = "BenchSocket"
 local ATTR_SOCKET_SLOT = "SocketSlot"
-local SPAWNED_FOLDER_NAME = "SpawnedComponents"
 local WORKBENCH_TOP_OFFSET_STUDS = 0.850 / 0.28
 
 type SocketPadSpec = {
@@ -59,13 +57,17 @@ local DEFAULT_SOCKET_LAYOUT: { SocketPadSpec } = {
 	{ slot = "Motherboard", offset = Vector3.new(-1.05, 1.00, -0.11), size = Vector3.new(0.88, 1.08, 0.10) },
 	{ slot = "CPU", offset = Vector3.new(-1.06, 1.23, -0.06), size = Vector3.new(0.36, 0.36, 0.12) },
 	{ slot = "Cooler", offset = Vector3.new(-1.06, 1.23, -0.02), size = Vector3.new(0.46, 0.46, 0.14) },
+	{ slot = "RAM_A1", offset = Vector3.new(-0.93, 1.255, -0.06), size = Vector3.new(0.16, 0.50, 0.14) },
 	{ slot = "RAM_A2", offset = Vector3.new(-0.86, 1.255, -0.06), size = Vector3.new(0.16, 0.50, 0.14) },
+	{ slot = "RAM_B1", offset = Vector3.new(-0.825, 1.255, -0.06), size = Vector3.new(0.16, 0.50, 0.14) },
 	{ slot = "RAM_B2", offset = Vector3.new(-0.79, 1.255, -0.06), size = Vector3.new(0.16, 0.50, 0.14) },
 	{ slot = "GPU", offset = Vector3.new(-1.16, 0.85, -0.06), size = Vector3.new(0.90, 0.22, 0.16) },
 	{ slot = "Storage", offset = Vector3.new(-1.19, 0.96, -0.07), size = Vector3.new(0.38, 0.16, 0.10) },
 	{ slot = "PSU", offset = Vector3.new(-1.45, 0.15, 0.12), size = Vector3.new(0.60, 0.32, 0.54) },
 	{ slot = "Fan_FRONT_1", offset = Vector3.new(-0.22, 0.95, 0.12), size = Vector3.new(0.18, 0.44, 0.44) },
+	{ slot = "Fan_FRONT_2", offset = Vector3.new(-0.22, 0.48, 0.12), size = Vector3.new(0.18, 0.44, 0.44) },
 	{ slot = "Fan_REAR_1", offset = Vector3.new(-1.78, 1.22, 0.12), size = Vector3.new(0.18, 0.44, 0.44) },
+	{ slot = "Fan_TOP_1", offset = Vector3.new(-1.00, 1.56, 0.12), size = Vector3.new(0.44, 0.18, 0.44) },
 	{ slot = "DISPLAY_PORT", offset = Vector3.new(-1.82, 0.86, 0.12), size = Vector3.new(0.20, 0.24, 0.38) },
 }
 
@@ -166,7 +168,7 @@ local function ensureBenchSocketsFolder()
 	local surfaceY = 3.036
 	local anchorZ = -12
 
-	local workbench = Workspace:FindFirstChild("Mesh_Env_Workbench")
+	local workbench = Workspace:FindFirstChild("Mesh_Env_Workbench") or Workspace:WaitForChild("Mesh_Env_Workbench", 15)
 	if workbench ~= nil then
 		if workbench:IsA("Model") then
 			local bboxCFrame, bboxSize = workbench:GetBoundingBox()
@@ -185,6 +187,10 @@ local function ensureBenchSocketsFolder()
 		if baseplate ~= nil and baseplate:IsA("BasePart") then
 			surfaceY = (baseplate.Position.Y + baseplate.Size.Y * 0.5) + WORKBENCH_TOP_OFFSET_STUDS
 		end
+	end
+
+	if Workspace:FindFirstChild("BenchSockets") ~= nil then
+		return
 	end
 
 	local folder = Instance.new("Folder")
@@ -212,170 +218,7 @@ local function ensureBenchSocketsFolder()
 	folder.Parent = Workspace
 end
 
-ensureBenchSocketsFolder()
-
-local function getOrCreateSpawnedComponentsFolder(): Folder
-	local existing = Workspace:FindFirstChild(SPAWNED_FOLDER_NAME)
-	if existing ~= nil and existing:IsA("Folder") then
-		return existing
-	end
-	local folder = Instance.new("Folder")
-	folder.Name = SPAWNED_FOLDER_NAME
-	folder.Parent = Workspace
-	return folder
-end
-
-local function clearSpawnedComponents()
-	local spawnedFolder = Workspace:FindFirstChild(SPAWNED_FOLDER_NAME)
-	if spawnedFolder == nil then
-		return
-	end
-	for _, child in spawnedFolder:GetChildren() do
-		child:Destroy()
-	end
-	debugLog("[BenchServer] Cleared Workspace/SpawnedComponents")
-end
-
-local function findSocketInstance(slotName: string): Instance?
-	local socketsFolder = Workspace:FindFirstChild("BenchSockets")
-	if socketsFolder ~= nil then
-		local direct = socketsFolder:FindFirstChild(slotName)
-		if direct ~= nil then
-			return direct
-		end
-		for _, desc in socketsFolder:GetDescendants() do
-			if desc:GetAttribute(ATTR_SOCKET_SLOT) == slotName then
-				return desc
-			end
-		end
-	end
-
-	for _, tagged in CollectionService:GetTagged(SOCKET_TAG) do
-		if tagged:GetAttribute(ATTR_SOCKET_SLOT) == slotName or tagged.Name == slotName then
-			return tagged
-		end
-	end
-	return nil
-end
-
-local function getSocketCFrame(socketInst: Instance): CFrame
-	if socketInst:IsA("BasePart") then
-		return socketInst.CFrame
-	elseif socketInst:IsA("Model") then
-		return socketInst:GetPivot()
-	end
-	return CFrame.new()
-end
-
-local function removeSpawnedComponentModel(slotName: string)
-	local spawnedFolder = Workspace:FindFirstChild(SPAWNED_FOLDER_NAME)
-	if spawnedFolder == nil then
-		return
-	end
-	local existing = spawnedFolder:FindFirstChild(slotName)
-	if existing ~= nil then
-		existing:Destroy()
-		debugLog(`[BenchServer] Removed component model at slot '{slotName}'`)
-	end
-end
-
-local function spawnInstalledComponentModel(slotName: string, componentId: string)
-	local targetSocket = findSocketInstance(slotName)
-	if targetSocket == nil then
-		warn(`[BenchServer] Target socket '{slotName}' not found in Workspace/BenchSockets`)
-		return
-	end
-
-	local spawnedFolder = getOrCreateSpawnedComponentsFolder()
-	removeSpawnedComponentModel(slotName)
-
-	local targetCFrame = getSocketCFrame(targetSocket)
-	local expectedModelName = SOPValidator.GetModelNameForSlotOrComponent(slotName, componentId)
-	local modelsFolder = ReplicatedStorage:FindFirstChild("ComponentModels")
-		or ReplicatedStorage:WaitForChild("ComponentModels", 5)
-
-	local template: Instance? = nil
-	if modelsFolder ~= nil and expectedModelName ~= nil then
-		template = modelsFolder:FindFirstChild(expectedModelName)
-	end
-
-	if template == nil or not (template:IsA("Model") or template:IsA("BasePart")) then
-		local availableNames: { string } = {}
-		if modelsFolder ~= nil then
-			for _, child in modelsFolder:GetChildren() do
-				table.insert(availableNames, child.Name)
-			end
-		end
-		warn(
-			`[BenchServer] Model '{expectedModelName or componentId}' not found in ReplicatedStorage/ComponentModels! Available: [{table.concat(
-				availableNames,
-				", "
-			)}]`
-		)
-
-		local fallbackPart = Instance.new("Part")
-		fallbackPart.Name = slotName
-		fallbackPart.Anchored = true
-		fallbackPart.CanCollide = false
-		fallbackPart.CanQuery = true
-		fallbackPart.CastShadow = false
-		fallbackPart.Transparency = 0
-		fallbackPart.Color = Color3.fromRGB(249, 115, 22)
-		fallbackPart.Size = Vector3.new(0.45, 0.25, 0.45)
-		fallbackPart.CFrame = targetCFrame
-		fallbackPart:SetAttribute("ComponentId", componentId)
-		fallbackPart.Parent = spawnedFolder
-		return
-	end
-
-	template.Archivable = true
-	local clone = template:Clone()
-	clone.Name = slotName
-	clone:SetAttribute("ComponentId", componentId)
-
-	local isSmallPart = slotName == "CPU" or slotName == "Storage" or string.sub(slotName, 1, 4) == "RAM_"
-	if clone:IsA("BasePart") then
-		clone.Anchored = true
-		clone.Transparency = 0
-		clone.CanCollide = false
-		clone.CanQuery = true
-		if isSmallPart then
-			clone.CastShadow = false
-		end
-	end
-	for _, desc in clone:GetDescendants() do
-		if desc:IsA("BasePart") then
-			desc.Anchored = true
-			desc.Transparency = 0
-			desc.CanCollide = false
-			desc.CanQuery = true
-			if isSmallPart then
-				desc.CastShadow = false
-			end
-		end
-	end
-
-	(clone :: PVInstance):PivotTo(targetCFrame)
-	clone.Parent = spawnedFolder
-	debugLog(`[BenchServer] Spawned '{expectedModelName}' for component '{componentId}' at socket '{slotName}'`)
-end
-
-local function syncSpawnedComponentsFromBenchView(benchView: SessionManager.ClientBenchView?)
-	clearSpawnedComponents()
-	if benchView == nil or benchView.installed_parts == nil then
-		return
-	end
-	for slotName, partData in benchView.installed_parts do
-		if partData.installed ~= false and typeof(partData.id) == "string" and partData.id ~= "" then
-			spawnInstalledComponentModel(slotName, partData.id)
-		end
-	end
-end
-
-getOrCreateSpawnedComponentsFolder()
-
 local remotesFolder = getOrCreateRemotesFolder()
-local BenchStartSession = getOrCreateRemoteEvent(remotesFolder, "BenchStartSession")
 local SelectScenario = getOrCreateRemoteEvent(remotesFolder, "SelectScenario")
 local BenchRequestSync = getOrCreateRemoteEvent(remotesFolder, "BenchRequestSync")
 local RestartSession = getOrCreateRemoteEvent(remotesFolder, "RestartSession")
@@ -384,6 +227,8 @@ local BenchAction = getOrCreateRemoteEvent(remotesFolder, "BenchAction")
 local BenchDiagnostic = getOrCreateRemoteEvent(remotesFolder, "BenchDiagnostic")
 local BenchVerify = getOrCreateRemoteEvent(remotesFolder, "BenchVerify")
 local BenchStateUpdate = getOrCreateRemoteEvent(remotesFolder, "BenchStateUpdate")
+
+task.spawn(ensureBenchSocketsFolder)
 
 local function recordAndSyncProfile(
 	player: Player,
@@ -426,7 +271,6 @@ local function startSessionAndNotify(player: Player, scenarioId: string, mode: S
 	local initResult = SessionManager.StartSession(player, scenarioId, mode, createExamTimeoutHandler(scenarioId, mode))
 
 	if initResult.ok then
-		syncSpawnedComponentsFromBenchView(initResult.bench_view)
 		AnalyticsTracker.LogSessionStart(player, scenarioId, mode, initResult.scenario_type or "UNKNOWN")
 		debugLog(
 			`[BenchServer] Started session '{scenarioId}' ({mode}) for {player.Name} (tray={if initResult.bench_view
@@ -444,7 +288,7 @@ end
 local function handlePostActionResult(player: Player, result: SessionManager.ActionResponse)
 	if result.violations ~= nil then
 		for _, violation in result.violations do
-			AnalyticsTracker.LogSOPViolation(player, violation.msg_key or violation.rule)
+			AnalyticsTracker.LogSOPViolation(player, violation.msg_key)
 		end
 	end
 
@@ -462,35 +306,11 @@ local function handlePostActionResult(player: Player, result: SessionManager.Act
 
 	if result.ok then
 		if result.installed_slot ~= nil and result.installed_component_id ~= nil then
-			spawnInstalledComponentModel(result.installed_slot, result.installed_component_id)
 			local allInstalled = result.bench_view ~= nil and #result.bench_view.tray_parts == 0
 			AnalyticsTracker.LogComponentInstalled(player, allInstalled)
-		elseif result.removed_slot ~= nil then
-			removeSpawnedComponentModel(result.removed_slot)
 		end
 	end
 end
-
-trackConnection(
-	BenchStartSession.OnServerEvent:Connect(function(player: Player, rawScenarioId: unknown, rawMode: unknown)
-		if not allowPlayerAction(player) then
-			return
-		end
-		if not isValidRequiredString(rawScenarioId) or typeof(rawMode) ~= "string" then
-			return
-		end
-
-		local mode = VALID_MODES[rawMode]
-		if mode == nil then
-			return
-		end
-
-		debugLog(
-			`[BenchServer] BenchStartSession received: player={player.Name}, scenario={rawScenarioId}, mode={mode}`
-		)
-		startSessionAndNotify(player, rawScenarioId :: string, mode)
-	end)
-)
 
 trackConnection(SelectScenario.OnServerEvent:Connect(function(player: Player, rawScenarioId: unknown, rawMode: unknown)
 	if not allowPlayerAction(player) then
@@ -505,12 +325,22 @@ trackConnection(SelectScenario.OnServerEvent:Connect(function(player: Player, ra
 		return
 	end
 
+	PlayerDataService.WaitForProfile(player)
+	if player.Parent == nil then
+		return
+	end
+
 	debugLog(`[BenchServer] SelectScenario received: player={player.Name}, scenario={rawScenarioId}, mode={mode}`)
 	startSessionAndNotify(player, rawScenarioId :: string, mode)
 end))
 
 trackConnection(BenchRequestSync.OnServerEvent:Connect(function(player: Player)
 	if not allowPlayerAction(player) then
+		return
+	end
+
+	PlayerDataService.WaitForProfile(player)
+	if player.Parent == nil then
 		return
 	end
 
@@ -530,7 +360,6 @@ trackConnection(RestartSession.OnServerEvent:Connect(function(player: Player)
 	end
 
 	debugLog(`[BenchServer] RestartSession received from {player.Name} ({player.UserId})`)
-	clearSpawnedComponents()
 
 	local activeBefore = SessionManager.GetActiveSession(player)
 	local scenarioId = if activeBefore ~= nil then activeBefore.scenario_id else DEFAULT_SCENARIO_ID
@@ -538,7 +367,6 @@ trackConnection(RestartSession.OnServerEvent:Connect(function(player: Player)
 
 	local initResult = SessionManager.RestartSession(player, createExamTimeoutHandler(scenarioId, mode))
 	if initResult.ok then
-		syncSpawnedComponentsFromBenchView(initResult.bench_view)
 		AnalyticsTracker.LogSessionStart(player, scenarioId, mode, initResult.scenario_type or "UNKNOWN")
 		debugLog(`[BenchServer] Session restarted cleanly for {player.Name}: score={initResult.sop_score}`)
 	else
@@ -549,24 +377,31 @@ trackConnection(RestartSession.OnServerEvent:Connect(function(player: Player)
 end))
 
 trackConnection(
-	InstallComponent.OnServerEvent:Connect(function(player: Player, rawComponentId: unknown, rawTargetSlot: unknown)
-		if not allowPlayerAction(player) then
-			return
-		end
-		if not isValidRequiredString(rawComponentId) or not isValidOptionalString(rawTargetSlot) then
-			return
-		end
+	InstallComponent.OnServerEvent:Connect(
+		function(player: Player, rawComponentId: unknown, rawTargetSlot: unknown, rawExtraParam: unknown)
+			if not allowPlayerAction(player) then
+				return
+			end
+			if
+				not isValidRequiredString(rawComponentId)
+				or not isValidOptionalString(rawTargetSlot)
+				or not isValidOptionalString(rawExtraParam)
+			then
+				return
+			end
 
-		local componentId = rawComponentId :: string
-		local targetSlot = rawTargetSlot :: string?
-		debugLog(
-			`[BenchServer] InstallComponent received: player={player.Name}, component={componentId}, slot={targetSlot or "AUTO"}`
-		)
+			local componentId = rawComponentId :: string
+			local targetSlot = rawTargetSlot :: string?
+			local extraParam = rawExtraParam :: string?
+			debugLog(
+				`[BenchServer] InstallComponent received: player={player.Name}, component={componentId}, slot={targetSlot or "AUTO"}`
+			)
 
-		local result = SessionManager.HandleInstallComponent(player, componentId, targetSlot)
-		handlePostActionResult(player, result)
-		BenchStateUpdate:FireClient(player, "ACTION_RESULT", result)
-	end)
+			local result = SessionManager.HandleInstallComponent(player, componentId, targetSlot, extraParam)
+			handlePostActionResult(player, result)
+			BenchStateUpdate:FireClient(player, "ACTION_RESULT", result)
+		end
+	)
 )
 
 trackConnection(
@@ -631,10 +466,9 @@ trackConnection(
 
 			local result = DiagnosticService.EvaluateTool(player, tool, rawTargetSlot :: string, rawRailKey :: string?)
 
-			local violations = result.violations :: { { rule: string, msg_key: string } }?
-			if violations ~= nil then
-				for _, violation in violations do
-					AnalyticsTracker.LogSOPViolation(player, violation.msg_key or violation.rule)
+			if result.violations ~= nil then
+				for _, violation in result.violations do
+					AnalyticsTracker.LogSOPViolation(player, violation.msg_key)
 				end
 			end
 
@@ -642,15 +476,12 @@ trackConnection(
 				local active = SessionManager.GetActiveSession(player)
 				local scId = if active ~= nil then active.scenario_id else DEFAULT_SCENARIO_ID
 				local mode = if active ~= nil then active.mode else DEFAULT_MODE
-				local sopScore = if typeof(result.sop_score) == "number" then result.sop_score else 0
-				local rawLog = result.violation_log :: { unknown }?
-				local vCount = if rawLog ~= nil then #rawLog elseif violations ~= nil then #violations else 1
-				AnalyticsTracker.LogSessionCompleted(
-					player,
-					sopScore,
-					false,
-					if typeof(result.status) == "string" then result.status else "FAILED_EXAM"
-				)
+				local sopScore = result.sop_score or 0
+				local vCount = if result.violation_log ~= nil
+					then #result.violation_log
+					elseif result.violations ~= nil then #result.violations
+					else 1
+				AnalyticsTracker.LogSessionCompleted(player, sopScore, false, result.status or "FAILED_EXAM")
 				recordAndSyncProfile(player, scId, mode, sopScore, false, vCount)
 			end
 
@@ -684,23 +515,28 @@ end))
 
 trackConnection(Players.PlayerAdded:Connect(function(player: Player)
 	PlayerDataService.LoadProfile(player)
-	AnalyticsTracker.LogJoinedLab(player)
-	if #Players:GetPlayers() <= 1 then
-		clearSpawnedComponents()
+	if player.Parent == nil then
+		return
 	end
+	AnalyticsTracker.LogJoinedLab(player)
 	if SessionManager.GetActiveSession(player) == nil then
 		startSessionAndNotify(player, DEFAULT_SCENARIO_ID, DEFAULT_MODE)
 	end
 end))
 
 for _, existingPlayer in Players:GetPlayers() do
-	if PlayerDataService.GetProfile(existingPlayer) == nil then
-		PlayerDataService.LoadProfile(existingPlayer)
-	end
-	AnalyticsTracker.LogJoinedLab(existingPlayer)
-	if SessionManager.GetActiveSession(existingPlayer) == nil then
-		startSessionAndNotify(existingPlayer, DEFAULT_SCENARIO_ID, DEFAULT_MODE)
-	end
+	task.spawn(function()
+		if PlayerDataService.GetProfile(existingPlayer) == nil then
+			PlayerDataService.LoadProfile(existingPlayer)
+		end
+		if existingPlayer.Parent == nil then
+			return
+		end
+		AnalyticsTracker.LogJoinedLab(existingPlayer)
+		if SessionManager.GetActiveSession(existingPlayer) == nil then
+			startSessionAndNotify(existingPlayer, DEFAULT_SCENARIO_ID, DEFAULT_MODE)
+		end
+	end)
 end
 
 trackConnection(Players.PlayerRemoving:Connect(function(player: Player)

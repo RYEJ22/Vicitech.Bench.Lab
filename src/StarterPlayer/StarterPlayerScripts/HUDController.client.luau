@@ -12,8 +12,15 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local TweenService = game:GetService("TweenService")
 local Workspace = game:GetService("Workspace")
 
-local UIFolder = script.Parent:WaitForChild("UI")
+local UIFolder = script.Parent:WaitForChild("UI", 10)
+if UIFolder == nil then
+	warn("[HUDController] UI folder not found")
+	return
+end
+
 local BenchCameraController = require(UIFolder:WaitForChild("BenchCameraController"))
+local BenchClientTypes = require(UIFolder:WaitForChild("BenchClientTypes"))
+local CableDrawer = require(UIFolder:WaitForChild("CableDrawer"))
 local DiagnosticToolbar = require(UIFolder:WaitForChild("DiagnosticToolbar"))
 local MainMenuOverlay = require(UIFolder:WaitForChild("MainMenuOverlay"))
 local ResultModal = require(UIFolder:WaitForChild("ResultModal"))
@@ -34,7 +41,9 @@ local DANGER = Colors.DANGER
 
 local ATTR_SELECTED_PART = "SelectedBenchPartId"
 local ATTR_DIAG_TOOL = "SelectedDiagnosticTool"
-local DEBUG_MODE = true
+local ATTR_REMOVE_MODE = "RemoveModeActive"
+local ATTR_FAN_ORIENTATION = "SelectedFanOrientation"
+local DEBUG_MODE = false
 local TOAST_DURATION_SEC = 4.0
 local TWEEN_DURATION_SEC = 0.16
 
@@ -45,16 +54,54 @@ local function debugLog(message: string)
 end
 
 local localPlayer = Players.LocalPlayer
-local playerGui = localPlayer:WaitForChild("PlayerGui")
-local remotesFolder = ReplicatedStorage:WaitForChild("Remotes")
-local SelectScenario = remotesFolder:WaitForChild("SelectScenario") :: RemoteEvent
-local BenchRequestSync = remotesFolder:WaitForChild("BenchRequestSync") :: RemoteEvent
-local RestartSession = remotesFolder:WaitForChild("RestartSession") :: RemoteEvent
-local InstallComponent = remotesFolder:WaitForChild("InstallComponent") :: RemoteEvent
-local BenchAction = remotesFolder:WaitForChild("BenchAction") :: RemoteEvent
-local BenchDiagnostic = remotesFolder:WaitForChild("BenchDiagnostic") :: RemoteEvent
-local BenchVerify = remotesFolder:WaitForChild("BenchVerify") :: RemoteEvent
-local BenchStateUpdate = remotesFolder:WaitForChild("BenchStateUpdate") :: RemoteEvent
+local playerGui = localPlayer:WaitForChild("PlayerGui", 10)
+local remotesFolder = ReplicatedStorage:WaitForChild("Remotes", 10)
+if playerGui == nil or remotesFolder == nil then
+	warn("[HUDController] PlayerGui or Remotes timed out")
+	return
+end
+
+local selectRemote = remotesFolder:WaitForChild("SelectScenario", 10)
+local syncRemote = remotesFolder:WaitForChild("BenchRequestSync", 10)
+local restartRemote = remotesFolder:WaitForChild("RestartSession", 10)
+local installRemote = remotesFolder:WaitForChild("InstallComponent", 10)
+local actionRemote = remotesFolder:WaitForChild("BenchAction", 10)
+local diagRemote = remotesFolder:WaitForChild("BenchDiagnostic", 10)
+local verifyRemote = remotesFolder:WaitForChild("BenchVerify", 10)
+local stateRemote = remotesFolder:WaitForChild("BenchStateUpdate", 10)
+if
+	selectRemote == nil
+	or syncRemote == nil
+	or restartRemote == nil
+	or installRemote == nil
+	or actionRemote == nil
+	or diagRemote == nil
+	or verifyRemote == nil
+	or stateRemote == nil
+	or not selectRemote:IsA("RemoteEvent")
+	or not syncRemote:IsA("RemoteEvent")
+	or not restartRemote:IsA("RemoteEvent")
+	or not installRemote:IsA("RemoteEvent")
+	or not actionRemote:IsA("RemoteEvent")
+	or not diagRemote:IsA("RemoteEvent")
+	or not verifyRemote:IsA("RemoteEvent")
+	or not stateRemote:IsA("RemoteEvent")
+then
+	warn("[HUDController] Required RemoteEvent missing")
+	return
+end
+
+local SelectScenario = selectRemote
+local BenchRequestSync = syncRemote
+local RestartSession = restartRemote
+local InstallComponent = installRemote
+local BenchAction = actionRemote
+local BenchDiagnostic = diagRemote
+local BenchVerify = verifyRemote
+local BenchStateUpdate = stateRemote
+
+localPlayer:SetAttribute(ATTR_REMOVE_MODE, false)
+localPlayer:SetAttribute(ATTR_FAN_ORIENTATION, "INTAKE")
 
 local connections: { RBXScriptConnection } = {}
 local trayConnections: { RBXScriptConnection } = {}
@@ -185,9 +232,9 @@ local menuButton, _ = makeTopBarButton("TopMenuButton", 0.12, UITheme.Localize("
 
 topBar.Parent = hudRoot
 
--- 2. Educational Toast Banner (Plain Frame, zero nested CanvasGroup)
-local TOAST_REST_POS = UDim2.fromScale(0.5, 0.194)
-local TOAST_HIDDEN_POS = UDim2.fromScale(0.5, 0.17)
+-- 2. Educational Toast Banner positioned below MultimeterRailBar (Fix #11)
+local TOAST_REST_POS = UDim2.fromScale(0.5, 0.258)
+local TOAST_HIDDEN_POS = UDim2.fromScale(0.5, 0.235)
 
 local toastFrame = Instance.new("Frame")
 toastFrame.Name = "EducationalToast"
@@ -279,6 +326,15 @@ local plasticButton, plasticStroke =
 	makeDockButton("CoolerPlasticButton", UITheme.Localize("UI_BTN_REMOVE_PLASTIC"), SURFACE_ALT, BORDER)
 local psuButton, psuStroke = makeDockButton("PsuSwitchButton", UITheme.Localize("UI_HUD_PSU_OFF"), SURFACE_ALT, BORDER)
 local acButton, acStroke = makeDockButton("AcCordButton", UITheme.Localize("UI_HUD_AC_UNPLUGGED"), SURFACE_ALT, BORDER)
+local cablesDrawerBtn, cablesDrawerStroke =
+	makeDockButton("CablesDrawerButton", UITheme.Localize("UI_BTN_CABLES_DRAWER"), SURFACE_ALT, BORDER)
+local stressTestButton, _ =
+	makeDockButton("StressTestButton", UITheme.Localize("UI_BTN_STRESS_TEST"), SURFACE_ALT, BORDER)
+local removeModeButton, removeModeStroke =
+	makeDockButton("RemoveModeButton", UITheme.Localize("UI_BTN_REMOVE_MODE_OFF"), SURFACE_ALT, BORDER)
+local fanOrientButton, fanOrientStroke =
+	makeDockButton("FanOrientationButton", UITheme.Localize("UI_FAN_ORIENT_INTAKE"), SURFACE_ALT, ACCENT)
+fanOrientButton.Visible = false
 local autoSocketButton, autoSocketStroke =
 	makeDockButton("AutoSocketButton", UITheme.Localize("UI_HUD_AUTO_SOCKET_OFF"), SURFACE_ALT, BORDER)
 local verifyButton, _ = makeDockButton("VerifyButton", UITheme.Localize("UI_BTN_VERIFY_ASSEMBLY"), ACCENT, ACCENT)
@@ -389,7 +445,7 @@ local hasReceivedSession = false
 local menuActive = true
 local isVerified = false
 local currentMode = "PRACTICE"
-local lastBenchView: { [string]: any }? = nil
+local lastBenchView: BenchClientTypes.ClientBenchView? = nil
 local activeToastTween: Tween? = nil
 local activeToastTimer: thread? = nil
 local examTimerThread: thread? = nil
@@ -398,6 +454,21 @@ local examEndsAt = 0
 local showToast: (message: string, accentColor: Color3) -> ()
 
 local cameraController = BenchCameraController.Create()
+
+local function updateCablesDrawerButtonVisual(isOpen: boolean)
+	cablesDrawerBtn.BackgroundColor3 = if isOpen then ACCENT else SURFACE_ALT
+	cablesDrawerStroke.Color = if isOpen then ACCENT else BORDER
+end
+
+local cableDrawer = CableDrawer.Create(hudRoot, {
+	onAction = function(actionId: string, targetSlot: string?, extraParam: string?)
+		debugLog(`[HUDController] CableDrawer action: {actionId}, slot={tostring(targetSlot)}`)
+		BenchAction:FireServer(actionId, targetSlot, nil, extraParam)
+	end,
+	onClickSound = function()
+		SoundFeedback.PlayClick()
+	end,
+})
 
 local diagnosticToolbar = DiagnosticToolbar.Create(hudRoot, {
 	onProbe = function(tool: string, targetSlot: string, railKey: string?)
@@ -431,6 +502,9 @@ local function triggerSessionRestart()
 	debugLog("[HUDController] Restart / Ulangi Sesi triggered")
 	SoundFeedback.PlayClick()
 	isVerified = false
+	cableDrawer.SetOpen(false)
+	updateCablesDrawerButtonVisual(false)
+	localPlayer:SetAttribute(ATTR_REMOVE_MODE, false)
 	localPlayer:SetAttribute(ATTR_SELECTED_PART, "")
 	localPlayer:SetAttribute(ATTR_DIAG_TOOL, "")
 	diagnosticToolbar.ClearTool()
@@ -444,6 +518,9 @@ local resultModal = ResultModal.Create(screenGui, {
 	onNextScenario = function(nextScenarioId: string)
 		debugLog(`[HUDController] Advancing to next scenario: {nextScenarioId} ({currentMode})`)
 		isVerified = false
+		cableDrawer.SetOpen(false)
+		updateCablesDrawerButtonVisual(false)
+		localPlayer:SetAttribute(ATTR_REMOVE_MODE, false)
 		localPlayer:SetAttribute(ATTR_SELECTED_PART, "")
 		localPlayer:SetAttribute(ATTR_DIAG_TOOL, "")
 		diagnosticToolbar.ClearTool()
@@ -452,11 +529,14 @@ local resultModal = ResultModal.Create(screenGui, {
 	onMainMenu = function()
 		menuActive = true
 		hudRoot.Visible = false
+		cableDrawer.SetOpen(false)
+		updateCablesDrawerButtonVisual(false)
 		checklistSidebar.SetVisible(false)
 		diagnosticToolbar.ClearTool()
 		diagnosticToolbar.SetVisible(false)
 		cameraController.SetFocus(false)
 		updateCameraButtonVisual()
+		localPlayer:SetAttribute(ATTR_REMOVE_MODE, false)
 		localPlayer:SetAttribute(ATTR_SELECTED_PART, "")
 		mainMenuOverlay.Show()
 	end,
@@ -470,6 +550,9 @@ mainMenuOverlay = MainMenuOverlay.Create(screenGui, {
 		debugLog(`[HUDController] Starting {scenarioId} in {mode} mode from Main Menu`)
 		menuActive = false
 		isVerified = false
+		cableDrawer.SetOpen(false)
+		updateCablesDrawerButtonVisual(false)
+		localPlayer:SetAttribute(ATTR_REMOVE_MODE, false)
 		resultModal.Hide()
 		diagnosticToolbar.ClearTool()
 		diagnosticToolbar.SetVisible(true)
@@ -505,7 +588,7 @@ local function updateScoreDisplay(score: number)
 	scoreStroke.Color = color
 end
 
-local function updatePowerAndPrepButtons(benchView: { [string]: any })
+local function updatePowerAndPrepButtons(benchView: BenchClientTypes.ClientBenchView)
 	currentPsuOn = benchView.psu_switch_on == true
 	currentAcPlugged = benchView.ac_cord_plugged == true
 
@@ -576,6 +659,35 @@ showToast = function(message: string, accentColor: Color3)
 	end)
 end
 
+local function isCaseFanComponent(componentId: string?): boolean
+	if componentId == nil or componentId == "" then
+		return false
+	end
+	if componentsTable ~= nil and componentsTable[componentId] ~= nil then
+		return componentsTable[componentId].category == "CaseFan"
+	end
+	return string.sub(string.lower(componentId), 1, 4) == "fan_"
+end
+
+local function updateFanOrientationVisual()
+	local rawOrient = localPlayer:GetAttribute(ATTR_FAN_ORIENTATION)
+	local isExhaust = rawOrient == "EXHAUST"
+	fanOrientButton.Text = if isExhaust
+		then UITheme.Localize("UI_FAN_ORIENT_EXHAUST")
+		else UITheme.Localize("UI_FAN_ORIENT_INTAKE")
+	fanOrientButton.BackgroundColor3 = if isExhaust then WARNING else SURFACE_ALT
+	fanOrientStroke.Color = if isExhaust then WARNING else ACCENT
+end
+
+local function updateRemoveModeVisual()
+	local active = localPlayer:GetAttribute(ATTR_REMOVE_MODE) == true
+	removeModeButton.Text = if active
+		then UITheme.Localize("UI_BTN_REMOVE_MODE_ON")
+		else UITheme.Localize("UI_BTN_REMOVE_MODE_OFF")
+	removeModeButton.BackgroundColor3 = if active then DANGER else SURFACE_ALT
+	removeModeStroke.Color = if active then DANGER else BORDER
+end
+
 local function syncTraySelectionVisuals()
 	local rawSelected = localPlayer:GetAttribute(ATTR_SELECTED_PART)
 	local selectedId = if typeof(rawSelected) == "string" and rawSelected ~= "" then rawSelected else nil
@@ -586,6 +698,9 @@ local function syncTraySelectionVisuals()
 		entry.stroke.Thickness = if isSelected then 2.5 else 1.5
 		entry.button.BackgroundColor3 = if isSelected then SURFACE else SURFACE_ALT
 	end
+
+	fanOrientButton.Visible = isCaseFanComponent(selectedId)
+	updateFanOrientationVisual()
 
 	-- Exam mode hides live hints and component tooltips
 	if currentMode == "EXAM" then
@@ -665,10 +780,16 @@ local function rebuildComponentTray(trayParts: { string }?, spareParts: { string
 			btn.Activated:Connect(function()
 				SoundFeedback.PlayClick()
 				localPlayer:SetAttribute(ATTR_DIAG_TOOL, "")
+				localPlayer:SetAttribute(ATTR_REMOVE_MODE, false)
 				debugLog(`[HUDController] Tray button clicked: {compId} (autoSocket={autoSocketEnabled})`)
 				if autoSocketEnabled then
 					localPlayer:SetAttribute(ATTR_SELECTED_PART, "")
-					InstallComponent:FireServer(compId)
+					local extraParam: string? = nil
+					if isCaseFanComponent(compId) then
+						local rawOrient = localPlayer:GetAttribute(ATTR_FAN_ORIENTATION)
+						extraParam = if rawOrient == "EXHAUST" then "EXHAUST" else "INTAKE"
+					end
+					InstallComponent:FireServer(compId, nil, extraParam)
 					return
 				end
 
@@ -733,6 +854,8 @@ trackConnection(menuButton.Activated:Connect(function()
 	menuActive = true
 	cancelExamCountdown()
 	resetModeBadgeAppearance()
+	cableDrawer.SetOpen(false)
+	updateCablesDrawerButtonVisual(false)
 	resultModal.Hide()
 	diagnosticToolbar.ClearTool()
 	diagnosticToolbar.SetVisible(false)
@@ -740,6 +863,7 @@ trackConnection(menuButton.Activated:Connect(function()
 	checklistSidebar.SetVisible(false)
 	cameraController.SetFocus(false)
 	updateCameraButtonVisual()
+	localPlayer:SetAttribute(ATTR_REMOVE_MODE, false)
 	localPlayer:SetAttribute(ATTR_SELECTED_PART, "")
 	mainMenuOverlay.Show()
 end))
@@ -776,6 +900,39 @@ trackConnection(acButton.Activated:Connect(function()
 	BenchAction:FireServer(nextAction)
 end))
 
+trackConnection(cablesDrawerBtn.Activated:Connect(function()
+	SoundFeedback.PlayClick()
+	local open = cableDrawer.Toggle()
+	updateCablesDrawerButtonVisual(open)
+end))
+
+trackConnection(stressTestButton.Activated:Connect(function()
+	SoundFeedback.PlayClick()
+	debugLog("[HUDController] Stress Test button clicked")
+	BenchDiagnostic:FireServer("STRESS_TEST", "CPU")
+end))
+
+trackConnection(removeModeButton.Activated:Connect(function()
+	SoundFeedback.PlayClick()
+	local nextState = localPlayer:GetAttribute(ATTR_REMOVE_MODE) ~= true
+	if nextState then
+		localPlayer:SetAttribute(ATTR_SELECTED_PART, "")
+		localPlayer:SetAttribute(ATTR_DIAG_TOOL, "")
+		diagnosticToolbar.ClearTool()
+		if currentMode ~= "EXAM" then
+			showToast(UITheme.Localize("UI_HINT_REMOVE_MODE"), DANGER)
+		end
+	end
+	localPlayer:SetAttribute(ATTR_REMOVE_MODE, nextState)
+end))
+
+trackConnection(fanOrientButton.Activated:Connect(function()
+	SoundFeedback.PlayClick()
+	local current = localPlayer:GetAttribute(ATTR_FAN_ORIENTATION)
+	local nextOrient = if current == "EXHAUST" then "INTAKE" else "EXHAUST"
+	localPlayer:SetAttribute(ATTR_FAN_ORIENTATION, nextOrient)
+end))
+
 trackConnection(autoSocketButton.Activated:Connect(function()
 	SoundFeedback.PlayClick()
 	autoSocketEnabled = not autoSocketEnabled
@@ -794,14 +951,16 @@ trackConnection(verifyButton.Activated:Connect(function()
 end))
 
 trackConnection(localPlayer:GetAttributeChangedSignal(ATTR_SELECTED_PART):Connect(syncTraySelectionVisuals))
+trackConnection(localPlayer:GetAttributeChangedSignal(ATTR_REMOVE_MODE):Connect(updateRemoveModeVisual))
+trackConnection(localPlayer:GetAttributeChangedSignal(ATTR_FAN_ORIENTATION):Connect(updateFanOrientationVisual))
 
 trackConnection(BenchStateUpdate.OnClientEvent:Connect(function(eventType: unknown, rawPayload: unknown)
 	if typeof(eventType) ~= "string" or typeof(rawPayload) ~= "table" then
 		return
 	end
-	local payload = rawPayload :: { [string]: any }
 
 	if eventType == "SESSION_STARTED" then
+		local payload = rawPayload :: BenchClientTypes.ClientSessionPayload
 		if payload.ok ~= true then
 			SoundFeedback.PlayWarningBuzzer()
 			showToast(UITheme.Localize(payload.err_key), WARNING)
@@ -810,18 +969,27 @@ trackConnection(BenchStateUpdate.OnClientEvent:Connect(function(eventType: unkno
 		hasReceivedSession = true
 		isVerified = false
 		debugLog(`[HUDController] SESSION_STARTED received: scenario={tostring(payload.scenario_id)}`)
-		if typeof(payload.scenario_catalog) == "table" then
-			mainMenuOverlay.SetScenarios(payload.scenario_catalog :: { MainMenuOverlay.ScenarioSummary })
+		if payload.scenario_catalog ~= nil then
+			mainMenuOverlay.SetScenarios(payload.scenario_catalog)
 		end
-		if typeof(payload.components_meta) == "table" then
-			componentsTable =
-				payload.components_meta :: { [string]: { name: string?, category: string?, tooltip_key: string? } }
+		if payload.components_meta ~= nil then
+			componentsTable = table.clone(payload.components_meta) :: {
+				[string]: {
+					name: string?,
+					category: string?,
+					tooltip_key: string?,
+				},
+			}
 		end
 		resultModal.Hide()
 		diagnosticToolbar.ClearTool()
+		cableDrawer.SetOpen(false)
+		updateCablesDrawerButtonVisual(false)
+		localPlayer:SetAttribute(ATTR_REMOVE_MODE, false)
 		localPlayer:SetAttribute(ATTR_SELECTED_PART, "")
 		titleLabel.Text = UITheme.Localize(payload.title_key)
 		currentMode = if payload.mode == "EXAM" then "EXAM" else "PRACTICE"
+		checklistSidebar.ConfigureScenario(payload.scenario_type or "ASSEMBLY", payload.assembly_checks)
 		checklistSidebar.SetExamMode(currentMode == "EXAM")
 		resetModeBadgeAppearance()
 		if currentMode == "EXAM" then
@@ -838,10 +1006,11 @@ trackConnection(BenchStateUpdate.OnClientEvent:Connect(function(eventType: unkno
 			modeBadge.Text = UITheme.Localize("UI_HUD_MODE_PRACTICE")
 		end
 		updateScoreDisplay(if typeof(payload.sop_score) == "number" then payload.sop_score else 100)
-		local benchView = payload.bench_view :: { [string]: any }?
+		local benchView = payload.bench_view
 		lastBenchView = benchView
 		if benchView ~= nil then
 			updatePowerAndPrepButtons(benchView)
+			cableDrawer.UpdateState(benchView)
 			rebuildComponentTray(benchView.tray_parts, benchView.bench_spare_parts)
 		end
 		checklistSidebar.UpdateState(benchView, false)
@@ -849,21 +1018,23 @@ trackConnection(BenchStateUpdate.OnClientEvent:Connect(function(eventType: unkno
 			showToast(UITheme.Localize(payload.symptom_key), ACCENT)
 		end
 	elseif eventType == "ACTION_RESULT" then
+		local payload = rawPayload :: BenchClientTypes.ClientActionPayload
 		debugLog(
 			`[HUDController] ACTION_RESULT received: ok={tostring(payload.ok)}, score={tostring(payload.sop_score)}`
 		)
 		if typeof(payload.sop_score) == "number" then
 			updateScoreDisplay(payload.sop_score)
 		end
-		local benchView = payload.bench_view :: { [string]: any }?
+		local benchView = payload.bench_view
 		if benchView ~= nil then
 			lastBenchView = benchView
 			updatePowerAndPrepButtons(benchView)
+			cableDrawer.UpdateState(benchView)
 			rebuildComponentTray(benchView.tray_parts, benchView.bench_spare_parts)
 			checklistSidebar.UpdateState(benchView, isVerified)
 		end
 
-		local violations = payload.violations :: { { severity: string?, msg_key: string? } }?
+		local violations = payload.violations
 		if violations ~= nil and #violations > 0 then
 			SoundFeedback.PlayWarningBuzzer()
 			local first = violations[1]
@@ -879,16 +1050,39 @@ trackConnection(BenchStateUpdate.OnClientEvent:Connect(function(eventType: unkno
 
 		if payload.instant_fail == true then
 			cancelExamCountdown()
-			resultModal.Show(payload)
+			local failReport: BenchClientTypes.ClientReportPayload = {
+				ok = payload.ok,
+				sop_score = payload.sop_score,
+				status = payload.status,
+				instant_fail = payload.instant_fail,
+				fail_reason_key = payload.fail_reason_key,
+				violations = payload.violations,
+				violation_log = payload.violation_log,
+				disclaimer_key = payload.disclaimer_key,
+			}
+			resultModal.Show(failReport)
 		end
 	elseif eventType == "DIAGNOSTIC_RESULT" then
+		local payload = rawPayload :: BenchClientTypes.ClientDiagnosticPayload
 		if typeof(payload.sop_score) == "number" then
 			updateScoreDisplay(payload.sop_score)
 		end
 		if payload.ok == true then
 			diagnosticToolbar.ShowResult(payload)
+			if lastBenchView ~= nil then
+				lastBenchView.has_diagnostic_check = true
+				if payload.tool == "STRESS_TEST" and payload.stress_test ~= nil then
+					local st = payload.stress_test
+					local cpuOk = (st.cpu_temp_load or 0) <= 85
+					local gpuOk = (st.gpu_temp_load or 0) <= 85
+					if st.display_out == true and cpuOk and gpuOk then
+						lastBenchView.stress_test_passed = true
+					end
+				end
+				checklistSidebar.UpdateState(lastBenchView, isVerified)
+			end
 		end
-		local violations = payload.violations :: { { severity: string?, msg_key: string? } }?
+		local violations = payload.violations
 		if violations ~= nil and #violations > 0 then
 			SoundFeedback.PlayWarningBuzzer()
 			showToast(UITheme.Localize(violations[1].msg_key), WARNING)
@@ -901,9 +1095,20 @@ trackConnection(BenchStateUpdate.OnClientEvent:Connect(function(eventType: unkno
 		if payload.instant_fail == true then
 			cancelExamCountdown()
 			diagnosticToolbar.ClearTool()
-			resultModal.Show(payload)
+			local failReport: BenchClientTypes.ClientReportPayload = {
+				ok = payload.ok,
+				sop_score = payload.sop_score,
+				status = payload.status,
+				instant_fail = payload.instant_fail,
+				fail_reason_key = payload.fail_reason_key,
+				violations = payload.violations,
+				violation_log = payload.violation_log,
+				disclaimer_key = payload.disclaimer_key,
+			}
+			resultModal.Show(failReport)
 		end
 	elseif eventType == "SESSION_REPORT" or eventType == "EXAM_TIMEOUT" then
+		local payload = rawPayload :: BenchClientTypes.ClientReportPayload
 		if payload.ok == true then
 			cancelExamCountdown()
 			isVerified = payload.passed == true
@@ -922,8 +1127,9 @@ trackConnection(BenchStateUpdate.OnClientEvent:Connect(function(eventType: unkno
 			showToast(UITheme.Localize(payload.err_key), WARNING)
 		end
 	elseif eventType == "PROFILE_SUMMARY" then
-		if typeof(payload.scenario_catalog) == "table" then
-			mainMenuOverlay.SetScenarios(payload.scenario_catalog :: { MainMenuOverlay.ScenarioSummary })
+		local payload = rawPayload :: BenchClientTypes.ClientProfileSummaryPayload
+		if payload.scenario_catalog ~= nil then
+			mainMenuOverlay.SetScenarios(payload.scenario_catalog)
 		end
 	end
 end))
@@ -956,6 +1162,7 @@ script.Destroying:Connect(function()
 	end
 	table.clear(trayConnections)
 	cameraController.Destroy()
+	cableDrawer.Destroy()
 	diagnosticToolbar.Destroy()
 	checklistSidebar.Destroy()
 	mainMenuOverlay.Destroy()

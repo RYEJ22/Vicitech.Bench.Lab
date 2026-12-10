@@ -12,10 +12,12 @@ local Workspace = game:GetService("Workspace")
 
 local SOPValidator = require(script.Parent.SOPValidator)
 
+export type MutationValue = boolean | number | string | { string } | nil
+
 export type MutationOp = {
 	path: string,
 	op: "SET" | "DEL",
-	value: any,
+	value: MutationValue,
 }
 
 export type ScenarioDef = {
@@ -85,6 +87,14 @@ export type ClientInstalledPartView = {
 	orientation: string?,
 }
 
+export type ClientCableView = {
+	atx24_plugged: boolean,
+	eps8_plugged: boolean,
+	pcie_power_plugged: boolean,
+	fan_hub_plugged: boolean,
+	front_panel_plugged: boolean,
+}
+
 export type ClientBenchView = {
 	psu_switch_on: boolean,
 	ac_cord_plugged: boolean,
@@ -92,6 +102,9 @@ export type ClientBenchView = {
 	standoffs_installed: boolean,
 	paste_applied: boolean,
 	cooler_plastic_removed: boolean,
+	stress_test_passed: boolean,
+	has_diagnostic_check: boolean,
+	cables: ClientCableView?,
 	tray_parts: { string },
 	bench_spare_parts: { string },
 	installed_parts: { [string]: ClientInstalledPartView },
@@ -136,6 +149,7 @@ export type ClientSessionInit = {
 	scenario_id: string?,
 	scenario_type: SOPValidator.ScenarioType?,
 	assembly_scope: SOPValidator.AssemblyScope?,
+	assembly_checks: { string }?,
 	mode: SOPValidator.SessionMode?,
 	time_limit_sec: number?,
 	exam_ends_at: number?,
@@ -166,6 +180,22 @@ export type ActionResponse = {
 	disclaimer_key: string?,
 }
 
+export type VisualInspectData = {
+	slot: string,
+	display_cable_port: string,
+	id: string?,
+	standoffs_ok: boolean?,
+	paste_applied: boolean?,
+	plastic_removed: boolean?,
+	seated_ok: boolean?,
+	pcie_power_plugged: boolean?,
+	atx24_plugged: boolean?,
+	eps8_plugged: boolean?,
+	fan_hub_plugged: boolean?,
+	front_panel_plugged: boolean?,
+	orientation: string?,
+}
+
 export type DiagnosticResponse = {
 	ok: boolean,
 	err_key: string?,
@@ -181,7 +211,7 @@ export type DiagnosticResponse = {
 	multimeter: SOPValidator.MultimeterResult?,
 	post_code: string?,
 	stress_test: SOPValidator.StressTestReading?,
-	visual_inspect: { [string]: any }?,
+	visual_inspect: VisualInspectData?,
 }
 
 export type SessionReport = {
@@ -230,10 +260,10 @@ local function cloneViolationLog(log: { SOPValidator.Violation }?): { SOPValidat
 	if log ~= nil then
 		for _, entry in log do
 			table.insert(out, {
-				rule = entry.rule,
 				severity = entry.severity,
 				penalty = entry.penalty,
 				msg_key = entry.msg_key,
+				is_red_herring = entry.is_red_herring,
 			})
 		end
 	end
@@ -546,7 +576,7 @@ local DEFAULT_CATALOG: DataCatalog = {
 	},
 }
 
-local function safeRequireModule(parent: Instance?, childName: string): any?
+local function safeRequireModule(parent: Instance?, childName: string): unknown
 	if parent == nil then
 		return nil
 	end
@@ -626,8 +656,38 @@ local function applyMutationOp(state: SOPValidator.BenchState, mut: MutationOp)
 			local prop = parts[3]
 			local slotPart = state.installed_parts[slot]
 			if slotPart ~= nil then
-				local slotMap = slotPart :: { [string]: any }
-				slotMap[prop] = mut.value
+				if prop == "id" and typeof(mut.value) == "string" then
+					slotPart.id = mut.value
+				elseif
+					prop == "health"
+					and (mut.value == "HEALTHY" or mut.value == "FAULTY" or mut.value == "DEGRADED")
+				then
+					slotPart.health = mut.value :: SOPValidator.PartHealth
+				elseif prop == "installed" and typeof(mut.value) == "boolean" then
+					slotPart.installed = mut.value
+				elseif prop == "standoffs_ok" and typeof(mut.value) == "boolean" then
+					slotPart.standoffs_ok = mut.value
+				elseif prop == "paste_applied" and typeof(mut.value) == "boolean" then
+					slotPart.paste_applied = mut.value
+				elseif prop == "plastic_removed" and typeof(mut.value) == "boolean" then
+					slotPart.plastic_removed = mut.value
+				elseif prop == "seated_ok" and typeof(mut.value) == "boolean" then
+					slotPart.seated_ok = mut.value
+				elseif prop == "pcie_power_plugged" and typeof(mut.value) == "boolean" then
+					slotPart.pcie_power_plugged = mut.value
+				elseif prop == "vram_pad_ok" and typeof(mut.value) == "boolean" then
+					slotPart.vram_pad_ok = mut.value
+				elseif prop == "atx24_plugged" and typeof(mut.value) == "boolean" then
+					slotPart.atx24_plugged = mut.value
+				elseif prop == "eps8_plugged" and typeof(mut.value) == "boolean" then
+					slotPart.eps8_plugged = mut.value
+				elseif prop == "fan_hub_plugged" and typeof(mut.value) == "boolean" then
+					slotPart.fan_hub_plugged = mut.value
+				elseif prop == "front_panel_plugged" and typeof(mut.value) == "boolean" then
+					slotPart.front_panel_plugged = mut.value
+				elseif prop == "orientation" and typeof(mut.value) == "string" then
+					slotPart.orientation = mut.value
+				end
 			end
 		end
 	end
@@ -667,13 +727,30 @@ local function buildInitialState(baseBuild: BaseBuildDef, mutations: { MutationO
 end
 
 -- Sanitize BenchState for client rendering: never leak part health or hidden fault flags
-local function buildClientBenchView(state: SOPValidator.BenchState): ClientBenchView
+local function buildClientBenchView(state: SOPValidator.BenchState, includeCables: boolean): ClientBenchView
 	local safeParts: { [string]: ClientInstalledPartView } = {}
 	for slot, part in state.installed_parts do
 		safeParts[slot] = {
 			id = part.id,
 			installed = part.installed,
 			orientation = part.orientation,
+		}
+	end
+
+	-- Expose cable flags ONLY in ASSEMBLY scenarios so TROUBLESHOOT initial faults never leak
+	local cables: ClientCableView? = nil
+	if includeCables then
+		local psu = state.installed_parts.PSU
+		local gpu = state.installed_parts.GPU
+		local casePart = state.installed_parts.Case
+		cables = {
+			atx24_plugged = psu ~= nil and psu.installed ~= false and psu.atx24_plugged == true,
+			eps8_plugged = psu ~= nil and psu.installed ~= false and psu.eps8_plugged == true,
+			pcie_power_plugged = gpu ~= nil and gpu.installed ~= false and gpu.pcie_power_plugged == true,
+			fan_hub_plugged = casePart ~= nil and casePart.installed ~= false and casePart.fan_hub_plugged == true,
+			front_panel_plugged = casePart ~= nil
+				and casePart.installed ~= false
+				and casePart.front_panel_plugged == true,
 		}
 	end
 
@@ -684,6 +761,9 @@ local function buildClientBenchView(state: SOPValidator.BenchState): ClientBench
 		standoffs_installed = state.standoffs_installed == true,
 		paste_applied = state.paste_applied == true,
 		cooler_plastic_removed = state.cooler_plastic_removed == true,
+		stress_test_passed = state.stress_test_passed == true,
+		has_diagnostic_check = next(state.checked_targets) ~= nil,
+		cables = cables,
 		tray_parts = cloneStringArray(state.tray_parts),
 		bench_spare_parts = cloneStringArray(state.bench_spare_parts),
 		installed_parts = safeParts,
@@ -1169,11 +1249,13 @@ local function buildClientSessionInit(
 		table.insert(cueKeys, rh.cue_key)
 	end
 
+	local isAssembly = scenario.scenario_type == "ASSEMBLY"
 	return {
 		ok = true,
 		scenario_id = scenario.scenario_id,
 		scenario_type = scenario.scenario_type,
 		assembly_scope = scenario.assembly_scope,
+		assembly_checks = if isAssembly then cloneStringArray(scenario.assembly_checks) else nil,
 		mode = session.mode,
 		time_limit_sec = session.time_limit_sec,
 		exam_ends_at = session.exam_ends_at,
@@ -1181,7 +1263,7 @@ local function buildClientSessionInit(
 		title_key = scenario.title_key,
 		symptom_key = scenario.symptom_key,
 		red_herring_cue_keys = cueKeys,
-		bench_view = buildClientBenchView(session.state),
+		bench_view = buildClientBenchView(session.state, isAssembly),
 		components_meta = buildClientComponentsMeta(catalog, session.state),
 		scenario_catalog = buildClientScenarioCatalog(session.user_id, catalog),
 	}
@@ -1189,6 +1271,10 @@ end
 
 function SessionManager.GetClientScenarioCatalog(player: Player): { ClientScenarioSummary }
 	return buildClientScenarioCatalog(player.UserId, getDataCatalog())
+end
+
+function SessionManager.GetComponentsCatalog(): { [string]: SOPValidator.ComponentSpec }
+	return getDataCatalog().Components
 end
 
 function SessionManager.SetDataCatalog(catalog: DataCatalog?)
@@ -1281,7 +1367,12 @@ function SessionManager.RestartSession(player: Player, onExamTimeout: ExamTimeou
 	return SessionManager.StartSession(player, scenarioId, mode, onExamTimeout)
 end
 
-function SessionManager.HandleInstallComponent(player: Player, componentId: string, targetSlot: string?): ActionResponse
+function SessionManager.HandleInstallComponent(
+	player: Player,
+	componentId: string,
+	targetSlot: string?,
+	extraParam: string?
+): ActionResponse
 	local session = activeSessions[player.UserId]
 	if session == nil then
 		return { ok = false, err_key = "ERR_NO_ACTIVE_SESSION" }
@@ -1289,6 +1380,9 @@ function SessionManager.HandleInstallComponent(player: Player, componentId: stri
 	if session.status ~= "IN_PROGRESS" then
 		return { ok = false, err_key = "ERR_SESSION_ALREADY_ENDED", status = session.status }
 	end
+	local catalog = getDataCatalog()
+	local scenario = catalog.Scenarios[session.scenario_id]
+	local isAssembly = scenario ~= nil and scenario.scenario_type == "ASSEMBLY"
 	if isExamExpired(session) then
 		session.timed_out = true
 		session.status = "FAILED_EXAM"
@@ -1302,12 +1396,11 @@ function SessionManager.HandleInstallComponent(player: Player, componentId: stri
 			instant_fail = true,
 			fail_reason_key = "UI_EXAM_FAIL_TIMEOUT",
 			violation_log = cloneViolationLog(session.violation_log),
-			bench_view = buildClientBenchView(session.state),
+			bench_view = buildClientBenchView(session.state, isAssembly),
 			disclaimer_key = DISCLAIMER_KEY,
 		}
 	end
 
-	local catalog = getDataCatalog()
 	local spec = catalog.Components[componentId]
 	if spec == nil then
 		return { ok = false, err_key = "ERR_COMPONENT_NOT_FOUND" }
@@ -1319,8 +1412,19 @@ function SessionManager.HandleInstallComponent(player: Player, componentId: stri
 		return { ok = false, err_key = "ERR_INVALID_ACTION" }
 	end
 
+	if targetSlot ~= nil and targetSlot ~= "" then
+		if not SOPValidator.IsSlotValidForAction(inferredAction, targetSlot, spec.category) then
+			return { ok = false, err_key = "ERR_INVALID_SLOT" }
+		end
+	end
+
+	local resolvedExtra: string? = nil
+	if spec.category == "CaseFan" then
+		resolvedExtra = if extraParam == "EXHAUST" then "EXHAUST" else "INTAKE"
+	end
+
 	local chosenSlot = if targetSlot ~= nil and targetSlot ~= "" then targetSlot else inferredSlot
-	return SessionManager.HandleAction(player, inferredAction, chosenSlot, componentId, nil)
+	return SessionManager.HandleAction(player, inferredAction, chosenSlot, componentId, resolvedExtra)
 end
 
 function SessionManager.HandleAction(
@@ -1337,6 +1441,9 @@ function SessionManager.HandleAction(
 	if session.status ~= "IN_PROGRESS" then
 		return { ok = false, err_key = "ERR_SESSION_ALREADY_ENDED", status = session.status }
 	end
+	local catalog = getDataCatalog()
+	local scenario = catalog.Scenarios[session.scenario_id]
+	local isAssembly = scenario ~= nil and scenario.scenario_type == "ASSEMBLY"
 	if isExamExpired(session) then
 		session.timed_out = true
 		session.status = "FAILED_EXAM"
@@ -1350,13 +1457,11 @@ function SessionManager.HandleAction(
 			instant_fail = true,
 			fail_reason_key = "UI_EXAM_FAIL_TIMEOUT",
 			violation_log = cloneViolationLog(session.violation_log),
-			bench_view = buildClientBenchView(session.state),
+			bench_view = buildClientBenchView(session.state, isAssembly),
 			disclaimer_key = DISCLAIMER_KEY,
 		}
 	end
 
-	local catalog = getDataCatalog()
-	local scenario = catalog.Scenarios[session.scenario_id]
 	if scenario == nil then
 		return { ok = false, err_key = "ERR_SCENARIO_NOT_FOUND" }
 	end
@@ -1366,8 +1471,12 @@ function SessionManager.HandleAction(
 	end
 
 	local resolvedSlot = resolveDefaultSlotForAction(actionId, targetSlot)
+	if not SOPValidator.IsSlotValidForAction(actionId, resolvedSlot, nil) then
+		return { ok = false, err_key = "ERR_INVALID_SLOT" }
+	end
 
 	-- Validate compatibility and tray availability for install actions before mutating state
+	local chosenInstallComponentId = componentId
 	if string.sub(actionId, 1, 8) == "INSTALL_" and actionId ~= "INSTALL_STANDOFFS" then
 		local category = inferInstallCategory(actionId, resolvedSlot)
 		local resolvedComponent = if componentId ~= nil and componentId ~= ""
@@ -1385,11 +1494,21 @@ function SessionManager.HandleAction(
 		then
 			return { ok = false, err_key = "ERR_COMPONENT_NOT_FOUND" }
 		end
+		if
+			not SOPValidator.IsSlotValidForAction(
+				actionId,
+				resolvedSlot,
+				catalog.Components[resolvedComponent].category
+			)
+		then
+			return { ok = false, err_key = "ERR_INVALID_SLOT" }
+		end
 		local compat =
 			SOPValidator.CheckCompatibility(session.state, resolvedSlot, resolvedComponent, catalog.Components)
 		if not compat.ok then
 			return { ok = false, err_key = compat.reason_key }
 		end
+		chosenInstallComponentId = resolvedComponent
 	end
 
 	local evalResult = SOPValidator.EvaluateAction(
@@ -1410,10 +1529,10 @@ function SessionManager.HandleAction(
 
 	for _, violation in evalResult.violations do
 		table.insert(session.violation_log, {
-			rule = violation.rule,
 			severity = violation.severity,
 			penalty = violation.penalty,
 			msg_key = violation.msg_key,
+			is_red_herring = violation.is_red_herring,
 		})
 		if violation.severity == "FATAL" then
 			session.fatal_triggered = true
@@ -1437,15 +1556,21 @@ function SessionManager.HandleAction(
 			fail_reason_key = failReasonKey,
 			violations = evalResult.violations,
 			violation_log = cloneViolationLog(session.violation_log),
-			bench_view = buildClientBenchView(session.state),
+			bench_view = buildClientBenchView(session.state, isAssembly),
 			disclaimer_key = DISCLAIMER_KEY,
 		}
 	end
 
 	-- Wrong red-herring / generic replace actions penalize without corrupting the hardware state
 	if string.sub(actionId, 1, 16) ~= "REPLACE_HEALTHY_" then
-		local mutatedOk, mutErr =
-			applyActionMutation(session.state, actionId, resolvedSlot, componentId, extraParam, catalog.Components)
+		local mutatedOk, mutErr = applyActionMutation(
+			session.state,
+			actionId,
+			resolvedSlot,
+			chosenInstallComponentId,
+			extraParam,
+			catalog.Components
+		)
 		if not mutatedOk then
 			return {
 				ok = false,
@@ -1490,7 +1615,7 @@ function SessionManager.HandleAction(
 		status = session.status,
 		instant_fail = false,
 		violations = evalResult.violations,
-		bench_view = buildClientBenchView(session.state),
+		bench_view = buildClientBenchView(session.state, isAssembly),
 	}
 end
 
@@ -1550,10 +1675,10 @@ function SessionManager.HandleDiagnostic(
 		violations = evalResult.violations
 		for _, violation in violations do
 			table.insert(session.violation_log, {
-				rule = violation.rule,
 				severity = violation.severity,
 				penalty = violation.penalty,
 				msg_key = violation.msg_key,
+				is_red_herring = violation.is_red_herring,
 			})
 		end
 		session.state.completed_actions.RUN_STRESS_TEST = true
@@ -1601,7 +1726,7 @@ function SessionManager.HandleDiagnostic(
 			stress_test = stressReading,
 		}
 	elseif tool == "VISUAL_INSPECT" then
-		local inspectData: { [string]: any } = {
+		local inspectData: VisualInspectData = {
 			slot = targetSlot,
 			display_cable_port = session.state.display_cable_port,
 		}

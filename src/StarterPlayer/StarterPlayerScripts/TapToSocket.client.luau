@@ -13,17 +13,30 @@ local TweenService = game:GetService("TweenService")
 local UserInputService = game:GetService("UserInputService")
 local Workspace = game:GetService("Workspace")
 
+local UIFolder = script.Parent:WaitForChild("UI", 10)
+if UIFolder == nil then
+	warn("[TapToSocket] UI folder not found")
+	return
+end
+local BenchClientTypes = require(UIFolder:WaitForChild("BenchClientTypes"))
+
+type ClientSessionPayload = BenchClientTypes.ClientSessionPayload
+type ClientActionPayload = BenchClientTypes.ClientActionPayload
+
 local ACCENT_ORANGE = Color3.fromRGB(249, 115, 22) -- #F97316
 local SUCCESS_GREEN = Color3.fromRGB(34, 197, 94) -- #22C55E
 local WARNING_AMBER = Color3.fromRGB(245, 158, 11) -- #F59E0B
 local DANGER_RED = Color3.fromRGB(239, 68, 68) -- #EF4444
 
-local DEBUG_MODE = true
+local DEBUG_MODE = false
 local ATTR_SELECTED_PART = "SelectedBenchPartId"
 local ATTR_DIAG_TOOL = "SelectedDiagnosticTool"
+local ATTR_REMOVE_MODE = "RemoveModeActive"
+local ATTR_FAN_ORIENTATION = "SelectedFanOrientation"
 local ATTR_SOCKET_SLOT = "SocketSlot"
 local ATTR_BENCH_PART_ID = "BenchPartId"
 local SOCKET_TAG = "BenchSocket"
+local LOCAL_SPAWNED_FOLDER_NAME = "LocalSpawnedComponents"
 local RAY_DISTANCE = 64
 local MAX_SCREEN_TAP_DISTANCE_PX = 44
 local HOVER_THROTTLE_SEC = 0.06
@@ -47,33 +60,53 @@ local CATEGORY_TO_SLOTS: { [string]: { string } } = {
 	CaseFan = { "Fan_FRONT_1", "Fan_FRONT_2", "Fan_REAR_1", "Fan_TOP_1" },
 }
 
--- Offsets relative to ESD assembly mat surface (minY + 0.850 / 0.28 studs)
-local WORKBENCH_TOP_OFFSET_STUDS = 0.850 / 0.28
-local FALLBACK_SLOT_OFFSETS: { [string]: { offset: Vector3, size: Vector3 } } = {
-	Case = { offset = Vector3.new(-1.00, 0.02, 0.12), size = Vector3.new(1.60, 0.04, 0.80) },
-	Motherboard = { offset = Vector3.new(-1.05, 1.00, -0.11), size = Vector3.new(0.88, 1.08, 0.08) },
-	CPU = { offset = Vector3.new(-1.06, 1.23, -0.06), size = Vector3.new(0.36, 0.36, 0.12) },
-	Cooler = { offset = Vector3.new(-1.06, 1.23, -0.02), size = Vector3.new(0.46, 0.46, 0.14) },
-	RAM_A2 = { offset = Vector3.new(-0.86, 1.255, -0.06), size = Vector3.new(0.16, 0.50, 0.14) },
-	RAM_B2 = { offset = Vector3.new(-0.79, 1.255, -0.06), size = Vector3.new(0.16, 0.50, 0.14) },
-	GPU = { offset = Vector3.new(-1.16, 0.85, -0.06), size = Vector3.new(0.90, 0.22, 0.16) },
-	Storage = { offset = Vector3.new(-1.19, 0.96, -0.07), size = Vector3.new(0.38, 0.16, 0.10) },
-	PSU = { offset = Vector3.new(-1.45, 0.15, 0.12), size = Vector3.new(0.60, 0.32, 0.54) },
-	Fan_FRONT_1 = { offset = Vector3.new(-0.22, 0.95, 0.12), size = Vector3.new(0.16, 0.42, 0.42) },
-	Fan_REAR_1 = { offset = Vector3.new(-1.78, 1.22, 0.12), size = Vector3.new(0.16, 0.42, 0.42) },
-	DISPLAY_PORT = { offset = Vector3.new(-1.82, 0.86, 0.12), size = Vector3.new(0.16, 0.20, 0.35) },
+local SLOT_TO_REMOVE_ACTION: { [string]: string } = {
+	CPU = "REMOVE_CPU",
+	Cooler = "REMOVE_COOLER",
+	RAM_A1 = "REMOVE_RAM",
+	RAM_A2 = "REMOVE_RAM",
+	RAM_B1 = "REMOVE_RAM",
+	RAM_B2 = "REMOVE_RAM",
+	GPU = "REMOVE_GPU",
+	Storage = "REMOVE_STORAGE",
+	PSU = "REMOVE_PSU",
 }
 
 local localPlayer = Players.LocalPlayer
-local remotesFolder = ReplicatedStorage:WaitForChild("Remotes")
-local InstallComponent = remotesFolder:WaitForChild("InstallComponent") :: RemoteEvent
-local BenchRequestSync = remotesFolder:WaitForChild("BenchRequestSync") :: RemoteEvent
-local BenchStateUpdate = remotesFolder:WaitForChild("BenchStateUpdate") :: RemoteEvent
+local remotesFolder = ReplicatedStorage:WaitForChild("Remotes", 10)
+if remotesFolder == nil then
+	warn("[TapToSocket] ReplicatedStorage/Remotes timed out")
+	return
+end
+
+local installRemote = remotesFolder:WaitForChild("InstallComponent", 10)
+local actionRemote = remotesFolder:WaitForChild("BenchAction", 10)
+local syncRemote = remotesFolder:WaitForChild("BenchRequestSync", 10)
+local stateRemote = remotesFolder:WaitForChild("BenchStateUpdate", 10)
+if
+	installRemote == nil
+	or actionRemote == nil
+	or syncRemote == nil
+	or stateRemote == nil
+	or not installRemote:IsA("RemoteEvent")
+	or not actionRemote:IsA("RemoteEvent")
+	or not syncRemote:IsA("RemoteEvent")
+	or not stateRemote:IsA("RemoteEvent")
+then
+	warn("[TapToSocket] Required RemoteEvent missing")
+	return
+end
+
+local InstallComponent = installRemote
+local BenchAction = actionRemote
+local BenchRequestSync = syncRemote
+local BenchStateUpdate = stateRemote
 
 local connections: { RBXScriptConnection } = {}
 local socketInstances: { [string]: Instance } = {}
+local socketBaseCFrames: { [string]: CFrame } = {}
 local socketHighlights: { [string]: Highlight } = {}
-local fallbackFolder: Folder? = nil
+local benchSocketsConn: RBXScriptConnection? = nil
 local validTargetSlots: { [string]: boolean } = {}
 local hoveredSlot: string? = nil
 local lastHoverTime = 0
@@ -132,8 +165,11 @@ local function inferCategory(componentId: string): string?
 	return nil
 end
 
-local function isFallbackPad(inst: Instance): boolean
-	return fallbackFolder ~= nil and inst:IsDescendantOf(fallbackFolder)
+local function removeActiveTween(tween: Tween)
+	local idx = table.find(activeTweens, tween)
+	if idx ~= nil then
+		table.remove(activeTweens, idx)
+	end
 end
 
 local function ensureHighlight(slotName: string, adornee: Instance): Highlight
@@ -157,51 +193,16 @@ local function ensureHighlight(slotName: string, adornee: Instance): Highlight
 end
 
 local function registerSocketInstance(slotName: string, inst: Instance)
+	local prev = socketInstances[slotName]
 	socketInstances[slotName] = inst
+	if prev ~= inst or socketBaseCFrames[slotName] == nil then
+		if inst:IsA("BasePart") then
+			socketBaseCFrames[slotName] = inst.CFrame
+		elseif inst:IsA("Model") then
+			socketBaseCFrames[slotName] = inst:GetPivot()
+		end
+	end
 	ensureHighlight(slotName, inst)
-end
-
-local function createFallbackSocketPads()
-	local workbench = Workspace:FindFirstChild("Mesh_Env_Workbench")
-	if workbench == nil or fallbackFolder ~= nil then
-		return
-	end
-
-	local origin: Vector3
-	if workbench:IsA("Model") then
-		local bboxCFrame, bboxSize = workbench:GetBoundingBox()
-		local minY = bboxCFrame.Position.Y - bboxSize.Y * 0.5
-		origin = Vector3.new(bboxCFrame.Position.X, minY + WORKBENCH_TOP_OFFSET_STUDS, bboxCFrame.Position.Z)
-	elseif workbench:IsA("BasePart") then
-		local minY = workbench.Position.Y - workbench.Size.Y * 0.5
-		origin = Vector3.new(workbench.Position.X, minY + WORKBENCH_TOP_OFFSET_STUDS, workbench.Position.Z)
-	else
-		return
-	end
-
-	local folder = Instance.new("Folder")
-	folder.Name = "ClientBenchSocketPads"
-
-	for slotName, info in FALLBACK_SLOT_OFFSETS do
-		local pad = Instance.new("Part")
-		pad.Name = `Pad_{slotName}`
-		pad.Anchored = true
-		pad.CanCollide = false
-		pad.CanQuery = true
-		pad.CanTouch = false
-		pad.CastShadow = false
-		pad.Material = Enum.Material.SmoothPlastic
-		pad.Color = ACCENT_ORANGE
-		pad.Transparency = 1
-		pad.Size = info.size
-		pad.CFrame = CFrame.new(origin + info.offset)
-		pad:SetAttribute(ATTR_SOCKET_SLOT, slotName)
-		pad.Parent = folder
-		registerSocketInstance(slotName, pad)
-	end
-
-	folder.Parent = Workspace
-	fallbackFolder = folder
 end
 
 local function discoverSockets()
@@ -211,19 +212,18 @@ local function discoverSockets()
 		registerSocketInstance(slotName, tagged)
 	end
 
-	for _, desc in Workspace:GetDescendants() do
-		local slotAttr = desc:GetAttribute(ATTR_SOCKET_SLOT)
-		if typeof(slotAttr) == "string" and slotAttr ~= "" and socketInstances[slotAttr] == nil then
-			registerSocketInstance(slotAttr, desc)
+	local socketsFolder = Workspace:FindFirstChild("BenchSockets")
+	if socketsFolder ~= nil then
+		for _, desc in socketsFolder:GetDescendants() do
+			local slotAttr = desc:GetAttribute(ATTR_SOCKET_SLOT)
+			if typeof(slotAttr) == "string" and slotAttr ~= "" and socketInstances[slotAttr] == nil then
+				registerSocketInstance(slotAttr, desc)
+			end
 		end
-	end
-
-	if next(socketInstances) == nil then
-		createFallbackSocketPads()
 	end
 end
 
-local function playSnapFeedback(inst: Instance, color: Color3)
+local function playSnapFeedback(slotName: string, inst: Instance, color: Color3)
 	if GuiService.ReducedMotionEnabled then
 		return
 	end
@@ -231,7 +231,12 @@ local function playSnapFeedback(inst: Instance, color: Color3)
 		return
 	end
 
-	local baseCFrame = inst.CFrame
+	local baseCFrame = socketBaseCFrames[slotName]
+	if baseCFrame == nil then
+		baseCFrame = inst.CFrame
+		socketBaseCFrames[slotName] = baseCFrame
+	end
+
 	local liftedCFrame = baseCFrame * CFrame.new(0, 0.08, 0)
 	local tweenInfo = TweenInfo.new(SNAP_TWEEN_DURATION, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
 
@@ -239,9 +244,13 @@ local function playSnapFeedback(inst: Instance, color: Color3)
 	local tweenOut = TweenService:Create(inst, tweenInfo, { CFrame = liftedCFrame })
 	table.insert(activeTweens, tweenOut)
 	tweenOut.Completed:Once(function()
+		removeActiveTween(tweenOut)
 		if inst.Parent ~= nil then
 			local tweenBack = TweenService:Create(inst, tweenInfo, { CFrame = baseCFrame })
 			table.insert(activeTweens, tweenBack)
+			tweenBack.Completed:Once(function()
+				removeActiveTween(tweenBack)
+			end)
 			tweenBack:Play()
 		end
 	end)
@@ -259,17 +268,10 @@ local function flashSocketColor(slotName: string, color: Color3)
 	hl.OutlineColor = color
 	hl.FillTransparency = 0.45
 	hl.Enabled = true
-	if isFallbackPad(inst) and inst:IsA("BasePart") then
-		inst.Color = color
-		inst.Transparency = 0.45
-	end
 
 	task.delay(0.35, function()
 		if hl.Parent ~= nil and not validTargetSlots[slotName] then
 			hl.Enabled = false
-			if isFallbackPad(inst) and inst:IsA("BasePart") then
-				inst.Transparency = 1
-			end
 		end
 	end)
 end
@@ -277,9 +279,19 @@ end
 local function refreshSocketHighlights()
 	local rawSelected = localPlayer:GetAttribute(ATTR_SELECTED_PART)
 	local selectedPartId = if typeof(rawSelected) == "string" and rawSelected ~= "" then rawSelected else nil
+	local isRemoveMode = localPlayer:GetAttribute(ATTR_REMOVE_MODE) == true
 
 	table.clear(validTargetSlots)
-	if selectedPartId ~= nil then
+	if isRemoveMode then
+		local localSpawned = Workspace:FindFirstChild(LOCAL_SPAWNED_FOLDER_NAME)
+		if localSpawned ~= nil then
+			for _, child in localSpawned:GetChildren() do
+				if SLOT_TO_REMOVE_ACTION[child.Name] ~= nil then
+					validTargetSlots[child.Name] = true
+				end
+			end
+		end
+	elseif selectedPartId ~= nil then
 		local category = inferCategory(selectedPartId)
 		if category ~= nil then
 			local slots = CATEGORY_TO_SLOTS[category]
@@ -294,17 +306,11 @@ local function refreshSocketHighlights()
 	for slotName, hl in socketHighlights do
 		local isTarget = validTargetSlots[slotName] == true
 		local isHovered = hoveredSlot == slotName and isTarget
-		local activeColor = if isHovered then SUCCESS_GREEN else ACCENT_ORANGE
+		local activeColor = if isHovered then SUCCESS_GREEN elseif isRemoveMode then DANGER_RED else ACCENT_ORANGE
 		hl.FillColor = activeColor
 		hl.OutlineColor = activeColor
 		hl.FillTransparency = if isHovered then 0.45 else 0.68
 		hl.Enabled = isTarget
-
-		local inst = socketInstances[slotName]
-		if inst ~= nil and isFallbackPad(inst) and inst:IsA("BasePart") then
-			inst.Color = activeColor
-			inst.Transparency = if isTarget then (if isHovered then 0.55 else 0.78) else 1
-		end
 	end
 end
 
@@ -424,6 +430,40 @@ local function handleTapPosition(x: number, y: number)
 		return
 	end
 
+	-- 0. Remove / Reseat mode -> raycast LocalSpawnedComponents / valid target sockets to fire REMOVE_*
+	if localPlayer:GetAttribute(ATTR_REMOVE_MODE) == true then
+		local tappedSlot: string? = nil
+		local localSpawned = Workspace:FindFirstChild(LOCAL_SPAWNED_FOLDER_NAME)
+		local camera = Workspace.CurrentCamera
+		if localSpawned ~= nil and camera ~= nil then
+			local unitRay = camera:ViewportPointToRay(x, y)
+			local params = RaycastParams.new()
+			params.FilterType = Enum.RaycastFilterType.Include
+			params.FilterDescendantsInstances = { localSpawned }
+			local hit = Workspace:Raycast(unitRay.Origin, unitRay.Direction * RAY_DISTANCE, params)
+			if hit ~= nil and hit.Instance ~= nil then
+				local resolved = resolveSocketFromHit(hit.Instance)
+				if resolved ~= nil and SLOT_TO_REMOVE_ACTION[resolved] ~= nil then
+					tappedSlot = resolved
+				end
+			end
+		end
+		if tappedSlot == nil and next(validTargetSlots) ~= nil then
+			tappedSlot = findValidSocketAtScreenPos(x, y)
+		end
+		if tappedSlot ~= nil then
+			local removeAction = SLOT_TO_REMOVE_ACTION[tappedSlot]
+			if removeAction ~= nil then
+				debugLog(`Remove tap: action={removeAction}, slot={tappedSlot}`)
+				lastSubmittedSlot = tappedSlot
+				flashSocketColor(tappedSlot, WARNING_AMBER)
+				BenchAction:FireServer(removeAction, tappedSlot)
+				return
+			end
+		end
+		return
+	end
+
 	local rawSelected = localPlayer:GetAttribute(ATTR_SELECTED_PART)
 	local selectedPartId = if typeof(rawSelected) == "string" and rawSelected ~= "" then rawSelected else nil
 
@@ -439,11 +479,16 @@ local function handleTapPosition(x: number, y: number)
 
 			local socketInst = socketInstances[tappedSlot]
 			if socketInst ~= nil then
-				playSnapFeedback(socketInst, SUCCESS_GREEN)
+				playSnapFeedback(tappedSlot, socketInst, SUCCESS_GREEN)
 			end
 			flashSocketColor(tappedSlot, SUCCESS_GREEN)
 
-			InstallComponent:FireServer(selectedPartId, tappedSlot)
+			local extraParam: string? = nil
+			if inferCategory(selectedPartId) == "CaseFan" then
+				local rawOrient = localPlayer:GetAttribute(ATTR_FAN_ORIENTATION)
+				extraParam = if rawOrient == "EXHAUST" then "EXHAUST" else "INTAKE"
+			end
+			InstallComponent:FireServer(selectedPartId, tappedSlot, extraParam)
 			return
 		end
 	end
@@ -460,10 +505,39 @@ local function handleTapPosition(x: number, y: number)
 	end
 end
 
+local function bindBenchSocketsFolder(folder: Instance)
+	for _, desc in folder:GetDescendants() do
+		local slotAttr = desc:GetAttribute(ATTR_SOCKET_SLOT)
+		if typeof(slotAttr) == "string" and slotAttr ~= "" then
+			registerSocketInstance(slotAttr, desc)
+		end
+	end
+	if benchSocketsConn ~= nil then
+		benchSocketsConn:Disconnect()
+		benchSocketsConn = nil
+	end
+	benchSocketsConn = folder.DescendantAdded:Connect(function(desc: Instance)
+		local slotAttr = desc:GetAttribute(ATTR_SOCKET_SLOT)
+		if typeof(slotAttr) == "string" and slotAttr ~= "" then
+			registerSocketInstance(slotAttr, desc)
+			refreshSocketHighlights()
+		end
+	end)
+end
+
 discoverSockets()
+local existingBenchSockets = Workspace:FindFirstChild("BenchSockets")
+if existingBenchSockets ~= nil then
+	bindBenchSocketsFolder(existingBenchSockets)
+end
 refreshSocketHighlights()
 
 trackConnection(localPlayer:GetAttributeChangedSignal(ATTR_SELECTED_PART):Connect(function()
+	hoveredSlot = nil
+	refreshSocketHighlights()
+end))
+
+trackConnection(localPlayer:GetAttributeChangedSignal(ATTR_REMOVE_MODE):Connect(function()
 	hoveredSlot = nil
 	refreshSocketHighlights()
 end))
@@ -477,29 +551,10 @@ end))
 
 trackConnection(Workspace.ChildAdded:Connect(function(child: Instance)
 	if child.Name == "BenchSockets" then
-		for _, desc in child:GetDescendants() do
-			local slotAttr = desc:GetAttribute(ATTR_SOCKET_SLOT)
-			if typeof(slotAttr) == "string" and slotAttr ~= "" then
-				registerSocketInstance(slotAttr, desc)
-			end
-		end
-		if fallbackFolder ~= nil then
-			fallbackFolder:Destroy()
-			fallbackFolder = nil
-		end
-		trackConnection(child.DescendantAdded:Connect(function(desc: Instance)
-			local slotAttr = desc:GetAttribute(ATTR_SOCKET_SLOT)
-			if typeof(slotAttr) == "string" and slotAttr ~= "" then
-				registerSocketInstance(slotAttr, desc)
-				refreshSocketHighlights()
-			end
-		end))
+		bindBenchSocketsFolder(child)
 		refreshSocketHighlights()
-	elseif child.Name == "Mesh_Env_Workbench" and next(socketInstances) == nil then
-		task.defer(function()
-			discoverSockets()
-			refreshSocketHighlights()
-		end)
+	elseif child.Name == LOCAL_SPAWNED_FOLDER_NAME then
+		refreshSocketHighlights()
 	end
 end))
 
@@ -545,9 +600,9 @@ trackConnection(BenchStateUpdate.OnClientEvent:Connect(function(eventType: unkno
 	if typeof(payload) ~= "table" then
 		return
 	end
-	local data = payload :: { [string]: any }
 
 	if eventType == "SESSION_STARTED" then
+		local data = payload :: ClientSessionPayload
 		if typeof(data.components_meta) == "table" then
 			componentsCatalog = data.components_meta :: { [string]: { category: string? } }
 		end
@@ -564,20 +619,27 @@ trackConnection(BenchStateUpdate.OnClientEvent:Connect(function(eventType: unkno
 		return
 	end
 
-	local slotName = if typeof(data.target_slot) == "string" and data.target_slot ~= ""
-		then data.target_slot
-		elseif typeof(data.installed_slot) == "string" and data.installed_slot ~= "" then data.installed_slot
+	local actionData = payload :: ClientActionPayload
+	local slotName = if typeof(actionData.target_slot) == "string" and actionData.target_slot ~= ""
+		then actionData.target_slot
+		elseif
+			typeof(actionData.installed_slot) == "string" and actionData.installed_slot ~= ""
+		then actionData.installed_slot
 		else lastSubmittedSlot
 	if slotName == nil then
 		return
 	end
 
-	local violations = data.violations :: { { severity: string? } }?
+	local violations = actionData.violations
 	if violations ~= nil and #violations > 0 then
 		local sev = violations[1].severity
 		flashSocketColor(slotName, if sev == "FATAL" then DANGER_RED else WARNING_AMBER)
-	elseif data.ok == true then
+	elseif actionData.ok == true then
 		flashSocketColor(slotName, SUCCESS_GREEN)
+	end
+
+	if localPlayer:GetAttribute(ATTR_REMOVE_MODE) == true then
+		task.defer(refreshSocketHighlights)
 	end
 end))
 
@@ -594,6 +656,11 @@ script.Destroying:Connect(function()
 	end
 	table.clear(connections)
 
+	if benchSocketsConn ~= nil then
+		benchSocketsConn:Disconnect()
+		benchSocketsConn = nil
+	end
+
 	for _, tween in activeTweens do
 		tween:Cancel()
 	end
@@ -603,9 +670,4 @@ script.Destroying:Connect(function()
 		hl:Destroy()
 	end
 	table.clear(socketHighlights)
-
-	if fallbackFolder ~= nil then
-		fallbackFolder:Destroy()
-		fallbackFolder = nil
-	end
 end)

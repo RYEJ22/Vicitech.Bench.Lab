@@ -11,16 +11,25 @@ local UserInputService = game:GetService("UserInputService")
 local Workspace = game:GetService("Workspace")
 
 local ATTR_DIAG_TOOL = "SelectedDiagnosticTool"
-local ATTR_DIAG_RAIL = "SelectedMultimeterRail"
 local ATTR_SOCKET_SLOT = "SocketSlot"
+local LOCAL_SPAWNED_FOLDER_NAME = "LocalSpawnedComponents"
 local RAY_DISTANCE = 64
 local HOVER_THROTTLE_SEC = 0.06
 local MAX_SCREEN_TAP_DISTANCE_PX = 44
 local PROBE_GREEN = Color3.fromRGB(34, 197, 94)
 
 local localPlayer = Players.LocalPlayer
-local remotesFolder = ReplicatedStorage:WaitForChild("Remotes")
-local BenchDiagnostic = remotesFolder:WaitForChild("BenchDiagnostic") :: RemoteEvent
+local remotesFolder = ReplicatedStorage:WaitForChild("Remotes", 10)
+if remotesFolder == nil then
+	warn("[DiagnosticTools] ReplicatedStorage/Remotes timed out")
+	return
+end
+local diagRemote = remotesFolder:WaitForChild("BenchDiagnostic", 10)
+if diagRemote == nil or not diagRemote:IsA("RemoteEvent") then
+	warn("[DiagnosticTools] BenchDiagnostic RemoteEvent missing")
+	return
+end
+local BenchDiagnostic = diagRemote
 
 local connections: { RBXScriptConnection } = {}
 local lastHoverTime = 0
@@ -48,7 +57,7 @@ local function isWorldProbeTool(toolName: string): boolean
 end
 
 local function resolveSlotFromInstance(hitInst: Instance): string?
-	local spawnedFolder = Workspace:FindFirstChild("SpawnedComponents")
+	local spawnedFolder = Workspace:FindFirstChild(LOCAL_SPAWNED_FOLDER_NAME)
 	if spawnedFolder ~= nil and hitInst:IsDescendantOf(spawnedFolder) then
 		local current: Instance? = hitInst
 		while current ~= nil and current.Parent ~= spawnedFolder do
@@ -78,7 +87,7 @@ local function findTargetAtScreenPos(x: number, y: number): (string?, Instance?)
 	end
 
 	local includeTargets: { Instance } = {}
-	local spawnedFolder = Workspace:FindFirstChild("SpawnedComponents")
+	local spawnedFolder = Workspace:FindFirstChild(LOCAL_SPAWNED_FOLDER_NAME)
 	if spawnedFolder ~= nil then
 		table.insert(includeTargets, spawnedFolder)
 	end
@@ -165,13 +174,8 @@ local function handleWorldProbe(x: number, y: number)
 		hoverHighlight.Enabled = true
 	end
 
-	local railKey: string? = nil
-	if activeTool == "MULTIMETER" then
-		local rawRail = localPlayer:GetAttribute(ATTR_DIAG_RAIL)
-		railKey = if typeof(rawRail) == "string" and rawRail ~= "" then rawRail else "ATX_24pin"
-	end
-
-	BenchDiagnostic:FireServer(activeTool, targetSlot, railKey)
+	-- Pass nil railKey on world component taps so server infers rail group from targetSlot (Fix #13)
+	BenchDiagnostic:FireServer(activeTool, targetSlot, nil)
 end
 
 table.insert(

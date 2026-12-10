@@ -111,7 +111,7 @@ export type RootCauseDef = {
 	expected_mutation_paths: { string }?,
 	required_actions: { string },
 	required_order_pairs: { { string } },
-	goal_state: { [string]: any },
+	goal_state: { [string]: unknown },
 	post_fix_criteria: {
 		display_out: boolean?,
 		max_cpu_temp_c: number?,
@@ -220,6 +220,12 @@ local DEFAULT_NOMINAL_RAILS: { [string]: number } = {
 	GPU_board_vcore = 0.95,
 }
 
+local RAIL_GROUP_KEYS: { [string]: { string } } = {
+	ATX_24pin = { "ATX_24pin_12V", "ATX_24pin_5V", "ATX_24pin_3V3" },
+	EPS_8pin = { "EPS_8pin_12V" },
+	GPU_PCIe_8pin = { "GPU_PCIe_6plus2pin_cable" },
+}
+
 local SOPValidator = {}
 
 local function getStateBool(state: BenchState, key: string): boolean?
@@ -324,7 +330,40 @@ local function resolveTargetChecked(state: BenchState, targetSlot: string?): boo
 	return false
 end
 
-local function getNestedValue(state: BenchState, dotPath: string): (boolean, any)
+local function getInstalledPartField(part: InstalledPartState, prop: string): (boolean, unknown)
+	if prop == "id" then
+		return true, part.id
+	elseif prop == "health" then
+		return part.health ~= nil, part.health
+	elseif prop == "installed" then
+		return part.installed ~= nil, part.installed
+	elseif prop == "standoffs_ok" then
+		return part.standoffs_ok ~= nil, part.standoffs_ok
+	elseif prop == "paste_applied" then
+		return part.paste_applied ~= nil, part.paste_applied
+	elseif prop == "plastic_removed" then
+		return part.plastic_removed ~= nil, part.plastic_removed
+	elseif prop == "seated_ok" then
+		return part.seated_ok ~= nil, part.seated_ok
+	elseif prop == "pcie_power_plugged" then
+		return part.pcie_power_plugged ~= nil, part.pcie_power_plugged
+	elseif prop == "vram_pad_ok" then
+		return part.vram_pad_ok ~= nil, part.vram_pad_ok
+	elseif prop == "atx24_plugged" then
+		return part.atx24_plugged ~= nil, part.atx24_plugged
+	elseif prop == "eps8_plugged" then
+		return part.eps8_plugged ~= nil, part.eps8_plugged
+	elseif prop == "fan_hub_plugged" then
+		return part.fan_hub_plugged ~= nil, part.fan_hub_plugged
+	elseif prop == "front_panel_plugged" then
+		return part.front_panel_plugged ~= nil, part.front_panel_plugged
+	elseif prop == "orientation" then
+		return part.orientation ~= nil, part.orientation
+	end
+	return false, nil
+end
+
+local function getNestedValue(state: BenchState, dotPath: string): (boolean, unknown)
 	if dotPath == "psu_switch_on" then
 		return true, state.psu_switch_on
 	elseif dotPath == "ac_cord_plugged" then
@@ -341,11 +380,7 @@ local function getNestedValue(state: BenchState, dotPath: string): (boolean, any
 		if partData == nil then
 			return false, nil
 		end
-		local partMap = partData :: { [string]: any }
-		if partMap[prop] == nil then
-			return false, nil
-		end
-		return true, partMap[prop]
+		return getInstalledPartField(partData, prop)
 	end
 
 	return false, nil
@@ -547,7 +582,16 @@ function SOPValidator.ReadMultimeter(
 	local rawMultimeter = if diagnosticReadings ~= nil then diagnosticReadings.multimeter else "ALL_NOMINAL"
 
 	if not isPowered then
-		if targetRail ~= nil and targetRail ~= "" then
+		if targetRail ~= nil and RAIL_GROUP_KEYS[targetRail] ~= nil then
+			local groupZeroed: { [string]: number } = {}
+			for _, keyName in RAIL_GROUP_KEYS[targetRail] do
+				groupZeroed[keyName] = 0.00
+			end
+			return {
+				powered = false,
+				readings = groupZeroed,
+			}
+		elseif targetRail ~= nil and targetRail ~= "" then
 			return {
 				powered = false,
 				readings = {
@@ -573,31 +617,45 @@ function SOPValidator.ReadMultimeter(
 		}
 	end
 
-	local resolved: { [string]: number } = {}
-	if isFixed == true or rawMultimeter == "ALL_NOMINAL" then
-		local psuEntry = findFirstInstalled(state, components, "PSU")
-		local rails = if psuEntry ~= nil then psuEntry.spec.nominal_rails else nil
-		local v12 = if rails ~= nil and rails.rail_12v ~= nil then rails.rail_12v else 12.05
-		local v5 = if rails ~= nil and rails.rail_5v ~= nil then rails.rail_5v else 5.02
-		local v3v3 = if rails ~= nil and rails.rail_3v3 ~= nil then rails.rail_3v3 else 3.31
-		resolved.ATX_24pin_12V = v12
-		resolved.ATX_24pin_5V = v5
-		resolved.ATX_24pin_3V3 = v3v3
-		resolved.EPS_8pin_12V = v12
-		resolved.GPU_PCIe_6plus2pin_cable = v12
-		resolved.GPU_board_vcore = 0.95
-	elseif typeof(rawMultimeter) == "table" then
-		for railName, voltage in rawMultimeter do
-			resolved[railName] = voltage
-		end
-	else
+	local psuEntry = findFirstInstalled(state, components, "PSU")
+	if isFixed ~= true and rawMultimeter == "NONE" and psuEntry == nil then
 		return {
 			powered = true,
 			readings = {},
 		}
 	end
 
-	if targetRail ~= nil and targetRail ~= "" then
+	local rails = if psuEntry ~= nil then psuEntry.spec.nominal_rails else nil
+	local v12 = if rails ~= nil and rails.rail_12v ~= nil then rails.rail_12v else 12.05
+	local v5 = if rails ~= nil and rails.rail_5v ~= nil then rails.rail_5v else 5.02
+	local v3v3 = if rails ~= nil and rails.rail_3v3 ~= nil then rails.rail_3v3 else 3.31
+
+	local resolved: { [string]: number } = {
+		ATX_24pin_12V = v12,
+		ATX_24pin_5V = v5,
+		ATX_24pin_3V3 = v3v3,
+		EPS_8pin_12V = v12,
+		GPU_PCIe_6plus2pin_cable = v12,
+		GPU_board_vcore = 0.95,
+	}
+
+	if isFixed ~= true and typeof(rawMultimeter) == "table" then
+		for railName, voltage in rawMultimeter do
+			resolved[railName] = voltage
+		end
+	end
+
+	if targetRail ~= nil and RAIL_GROUP_KEYS[targetRail] ~= nil then
+		local groupReadings: { [string]: number } = {}
+		for _, keyName in RAIL_GROUP_KEYS[targetRail] do
+			local value = resolved[keyName]
+			groupReadings[keyName] = if value ~= nil then value else 0.00
+		end
+		return {
+			powered = true,
+			readings = groupReadings,
+		}
+	elseif targetRail ~= nil and targetRail ~= "" then
 		local singleValue = resolved[targetRail]
 		if singleValue == nil then
 			singleValue = 0.00
@@ -807,7 +865,7 @@ function SOPValidator.CheckRootCauseResolved(
 
 	-- 3. Check goal_state invariants
 	for gKey, gVal in rootCause.goal_state do
-		if gKey == "psu_wattage_tdp_rule" then
+		if gKey == "psu_wattage_tdp_rule" and typeof(gVal) == "table" then
 			local rule = gVal :: { multiplier: number, base_overhead_watt: number }
 			local psuEntry = findFirstInstalled(state, components, "PSU")
 			local psuWatt = if psuEntry ~= nil and psuEntry.spec.wattage ~= nil then psuEntry.spec.wattage else 0
@@ -1047,6 +1105,53 @@ local CATEGORY_TO_ACTION_AND_SLOTS: { [string]: { action: string, slots: { strin
 		model = nil,
 	},
 }
+
+local ACTION_ALLOWED_SLOTS: { [string]: { string } } = {
+	INSTALL_CASE = { "Case" },
+	INSTALL_STANDOFFS = { "Case" },
+	PLUG_FAN_HUB = { "Case" },
+	PLUG_FRONT_PANEL = { "Case" },
+	INSTALL_MOBO = { "Motherboard" },
+	INSTALL_CPU = { "CPU" },
+	REMOVE_CPU = { "CPU" },
+	INSTALL_COOLER = { "Cooler" },
+	REMOVE_COOLER = { "Cooler" },
+	APPLY_THERMAL_PASTE = { "Cooler" },
+	REMOVE_COOLER_PLASTIC = { "Cooler" },
+	INSTALL_RAM = { "RAM_A2", "RAM_B2", "RAM_A1", "RAM_B1" },
+	REMOVE_RAM = { "RAM_A2", "RAM_B2", "RAM_A1", "RAM_B1" },
+	INSTALL_GPU = { "GPU" },
+	REMOVE_GPU = { "GPU" },
+	PLUG_PCIE_6PLUS2PIN = { "GPU" },
+	UNPLUG_PCIE_6PLUS2PIN = { "GPU" },
+	INSTALL_STORAGE = { "Storage" },
+	REMOVE_STORAGE = { "Storage" },
+	INSTALL_PSU = { "PSU" },
+	REMOVE_PSU = { "PSU" },
+	PLUG_ATX_24PIN = { "PSU" },
+	UNPLUG_ATX_24PIN = { "PSU" },
+	PLUG_EPS_8PIN = { "PSU" },
+	UNPLUG_EPS_8PIN = { "PSU" },
+	INSTALL_CASE_FAN = { "Fan_FRONT_1", "Fan_FRONT_2", "Fan_REAR_1", "Fan_TOP_1" },
+	CONNECT_DISPLAY = { "DISPLAY_PORT" },
+}
+
+function SOPValidator.IsSlotValidForAction(actionId: string, slot: string, componentCategory: string?): boolean
+	local allowed = ACTION_ALLOWED_SLOTS[actionId]
+	if allowed ~= nil then
+		if slot == "" or not listContains(allowed, slot) then
+			return false
+		end
+		if componentCategory ~= nil then
+			local catEntry = CATEGORY_TO_ACTION_AND_SLOTS[componentCategory]
+			if catEntry == nil or not listContains(catEntry.slots, slot) then
+				return false
+			end
+		end
+		return true
+	end
+	return true
+end
 
 local function inferCategoryFromId(componentId: string): string?
 	local lower = string.lower(componentId)

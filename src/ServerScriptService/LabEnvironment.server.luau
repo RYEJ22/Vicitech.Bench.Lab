@@ -6,7 +6,44 @@
 ]]
 
 local Lighting = game:GetService("Lighting")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Workspace = game:GetService("Workspace")
+
+local POSTER_FALLBACK: { [string]: string } = {
+	POSTER_SOP_TITLE = "VICITECH BENCH LAB — STANDAR SOP KESELAMATAN",
+	POSTER_SOP_RULE_1 = "1. Pastikan sakelar PSU MATI (O) dan kabel AC TERCABUT sebelum menyentuh komponen.",
+	POSTER_SOP_RULE_2 = "2. Pasang Standoff casing sebelum mendudukkan Motherboard agar terhindar dari korsleting.",
+	POSTER_SOP_RULE_3 = "3. Oleskan Thermal Paste dan lepas plastik pelindung heatsink sebelum memasang Cooler.",
+	POSTER_SOP_RULE_4 = "4. Gunakan titik socket yang sesuai lalu jalankan Verifikasi Rakitan saat selesai.",
+}
+
+local function loadLocalizationTable(): { [string]: string }?
+	local dataFolder = ReplicatedStorage:FindFirstChild("Data")
+	if dataFolder == nil then
+		return nil
+	end
+	local mod = dataFolder:FindFirstChild("LocalizationStrings")
+	if mod == nil or not mod:IsA("ModuleScript") then
+		return nil
+	end
+	local ok, result = pcall(require, mod)
+	if not ok or typeof(result) ~= "table" then
+		return nil
+	end
+	return result :: { [string]: string }
+end
+
+local locTable = loadLocalizationTable()
+
+local function getPosterText(key: string): string
+	if locTable ~= nil then
+		local value = locTable[key]
+		if typeof(value) == "string" and value ~= "" then
+			return value
+		end
+	end
+	return POSTER_FALLBACK[key] or ""
+end
 
 local ROOM_WIDTH = 32
 local ROOM_HEIGHT = 16
@@ -45,7 +82,7 @@ local function makeRoomPart(
 end
 
 local function measureWorkbench(): (number, number, number, number)
-	local workbench = Workspace:FindFirstChild("Mesh_Env_Workbench")
+	local workbench = Workspace:FindFirstChild("Mesh_Env_Workbench") or Workspace:WaitForChild("Mesh_Env_Workbench", 15)
 	if workbench ~= nil then
 		if workbench:IsA("Model") then
 			local bboxCFrame, bboxSize = workbench:GetBoundingBox()
@@ -107,7 +144,7 @@ local function createSOPPoster(centerX: number, floorY: number, backWallZ: numbe
 	header.Size = UDim2.fromScale(1, 0.24)
 	header.BackgroundTransparency = 1
 	header.Font = Enum.Font.GothamBold
-	header.Text = "VICITECH BENCH LAB — STANDAR SOP KESELAMATAN"
+	header.Text = getPosterText("POSTER_SOP_TITLE")
 	header.TextColor3 = COLOR_ACCENT
 	header.TextScaled = true
 	header.TextXAlignment = Enum.TextXAlignment.Left
@@ -120,10 +157,10 @@ local function createSOPPoster(centerX: number, floorY: number, backWallZ: numbe
 	body.BackgroundTransparency = 1
 	body.Font = Enum.Font.GothamMedium
 	body.Text = table.concat({
-		"1. Pastikan sakelar PSU MATI (O) dan kabel AC TERCABUT sebelum menyentuh komponen.",
-		"2. Pasang Standoff casing sebelum mendudukkan Motherboard agar terhindar dari korsleting.",
-		"3. Oleskan Thermal Paste dan lepas plastik pelindung heatsink sebelum memasang Cooler.",
-		"4. Gunakan titik socket yang sesuai lalu jalankan Verifikasi Rakitan saat selesai.",
+		getPosterText("POSTER_SOP_RULE_1"),
+		getPosterText("POSTER_SOP_RULE_2"),
+		getPosterText("POSTER_SOP_RULE_3"),
+		getPosterText("POSTER_SOP_RULE_4"),
 	}, "\n")
 	body.TextColor3 = COLOR_INK
 	body.TextScaled = true
@@ -368,4 +405,4 @@ local function buildLabRoom()
 	positionSpawnLocation(centerX, floorY, centerZ)
 end
 
-buildLabRoom()
+task.spawn(buildLabRoom)

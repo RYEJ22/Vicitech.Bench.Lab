@@ -48,10 +48,17 @@ local profileStore: GlobalDataStore? = if okStore then resolvedStore else nil
 
 local profiles: { [number]: PlayerProfile } = {}
 local loadedSuccessfully: { [number]: boolean } = {}
-local dirtyFlags: { [number]: boolean } = {}
+local loadingComplete: { [number]: boolean } = {}
+local dirtyRevisions: { [number]: number } = {}
+local savedRevisions: { [number]: number } = {}
 local inFlightSaves: { [number]: boolean } = {}
 local alreadySavedOnExit: { [number]: boolean } = {}
+local activeSaveCount = 0
 local isShuttingDown = false
+
+local function isProfileDirty(userId: number): boolean
+	return (dirtyRevisions[userId] or 0) > (savedRevisions[userId] or 0)
+end
 
 local function makeKey(userId: number): string
 	return "User_" .. tostring(userId)
@@ -172,18 +179,13 @@ end
 
 local function saveProfileInternal(player: Player, forceSave: boolean, isExitOrShutdown: boolean): boolean
 	local userId = player.UserId
-	if loadedSuccessfully[userId] ~= true or profileStore == nil then
-		return false
-	end
-
-	local profile = profiles[userId]
-	if profile == nil then
+	if loadedSuccessfully[userId] ~= true or profileStore == nil or profiles[userId] == nil then
 		return false
 	end
 
 	if isExitOrShutdown then
 		local waited = 0
-		while inFlightSaves[userId] == true and waited < 3 do
+		while inFlightSaves[userId] == true and waited < 10 do
 			task.wait(0.1)
 			waited += 0.1
 		end
@@ -194,11 +196,22 @@ local function saveProfileInternal(player: Player, forceSave: boolean, isExitOrS
 		return false
 	end
 
-	if not forceSave and dirtyFlags[userId] ~= true then
+	-- Re-read state after any yield so stale references never trigger double-saves
+	if loadedSuccessfully[userId] ~= true or profileStore == nil then
+		return false
+	end
+	local profile = profiles[userId]
+	if profile == nil then
+		return false
+	end
+
+	if not forceSave and not isProfileDirty(userId) then
 		return true
 	end
 
 	inFlightSaves[userId] = true
+	activeSaveCount += 1
+	local snapshotDirtyRev = dirtyRevisions[userId] or 0
 	profile.lastPlayedAt = os.time()
 	local snapshot = cloneProfile(profile)
 	local key = makeKey(userId)
@@ -255,25 +268,29 @@ local function saveProfileInternal(player: Player, forceSave: boolean, isExitOrS
 		else
 			profile.saveRevision += 1
 		end
-		dirtyFlags[userId] = false
+		savedRevisions[userId] = math.max(savedRevisions[userId] or 0, snapshotDirtyRev)
 		if isExitOrShutdown then
 			alreadySavedOnExit[userId] = true
 		end
 	end
 
 	inFlightSaves[userId] = nil
+	activeSaveCount = math.max(0, activeSaveCount - 1)
 	return savedSuccess
 end
 
 function PlayerDataService.LoadProfile(player: Player): PlayerProfile
 	local userId = player.UserId
+	loadingComplete[userId] = false
 	alreadySavedOnExit[userId] = false
+	dirtyRevisions[userId] = 0
+	savedRevisions[userId] = 0
 
 	if userId <= 0 or profileStore == nil then
 		local fallback = createDefaultProfile()
 		profiles[userId] = fallback
 		loadedSuccessfully[userId] = false
-		dirtyFlags[userId] = false
+		loadingComplete[userId] = true
 		return fallback
 	end
 
@@ -302,7 +319,9 @@ function PlayerDataService.LoadProfile(player: Player): PlayerProfile
 		migrated.lastPlayedAt = os.time()
 		profiles[userId] = migrated
 		loadedSuccessfully[userId] = true
-		dirtyFlags[userId] = false
+		dirtyRevisions[userId] = 0
+		savedRevisions[userId] = 0
+		loadingComplete[userId] = true
 		return migrated
 	end
 
@@ -310,9 +329,23 @@ function PlayerDataService.LoadProfile(player: Player): PlayerProfile
 	local fallback = createDefaultProfile()
 	profiles[userId] = fallback
 	loadedSuccessfully[userId] = false
-	dirtyFlags[userId] = false
+	dirtyRevisions[userId] = 0
+	savedRevisions[userId] = 0
+	loadingComplete[userId] = true
 	warn(`[PlayerDataService] Using non-persistent fallback profile for {key}; exit saves disabled.`)
 	return fallback
+end
+
+function PlayerDataService.WaitForProfile(player: Player, timeoutSec: number?): boolean
+	local userId = player.UserId
+	if loadingComplete[userId] == true then
+		return true
+	end
+	local deadline = os.clock() + (timeoutSec or 10)
+	while loadingComplete[userId] ~= true and player.Parent ~= nil and os.clock() < deadline do
+		task.wait(0.05)
+	end
+	return loadingComplete[userId] == true
 end
 
 function PlayerDataService.GetProfile(player: Player): PlayerProfile?
@@ -381,7 +414,7 @@ function PlayerDataService.RecordScenarioResult(
 	profile.completedScenarios[scenarioId] = entry
 	profile.totalViolations += math.max(0, math.floor(violationCount + 0.5))
 	profile.lastPlayedAt = os.time()
-	dirtyFlags[userId] = true
+	dirtyRevisions[userId] = (dirtyRevisions[userId] or 0) + 1
 
 	if passed and loadedSuccessfully[userId] == true and not isShuttingDown then
 		task.spawn(saveProfileInternal, player, true, false)
@@ -400,9 +433,13 @@ function PlayerDataService.SavePlayerOnLeave(player: Player)
 	saveProfileInternal(player, true, true)
 	profiles[userId] = nil
 	loadedSuccessfully[userId] = nil
-	dirtyFlags[userId] = nil
+	loadingComplete[userId] = nil
+	dirtyRevisions[userId] = nil
+	savedRevisions[userId] = nil
 	inFlightSaves[userId] = nil
-	alreadySavedOnExit[userId] = nil
+	if not isShuttingDown then
+		alreadySavedOnExit[userId] = nil
+	end
 end
 
 function PlayerDataService.SaveAllOnShutdown()
@@ -422,7 +459,7 @@ function PlayerDataService.SaveAllOnShutdown()
 	end
 
 	local startedWait = os.clock()
-	while pending > 0 and (os.clock() - startedWait) < SHUTDOWN_WAIT_BUDGET_SEC do
+	while (pending > 0 or activeSaveCount > 0) and (os.clock() - startedWait) < SHUTDOWN_WAIT_BUDGET_SEC do
 		task.wait(0.1)
 	end
 end
@@ -436,7 +473,7 @@ task.spawn(function()
 		end
 		for _, player in Players:GetPlayers() do
 			local userId = player.UserId
-			if loadedSuccessfully[userId] == true and dirtyFlags[userId] == true then
+			if loadedSuccessfully[userId] == true and isProfileDirty(userId) then
 				saveProfileInternal(player, false, false)
 			end
 		end

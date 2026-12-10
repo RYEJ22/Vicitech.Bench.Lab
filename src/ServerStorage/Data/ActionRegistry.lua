@@ -32,6 +32,10 @@ return {
 		internal = true,
 		category = "CASE",
 	},
+	INSTALL_CASE = {
+		internal = true,
+		category = "CASE",
+	},
 	INSTALL_MOBO = {
 		internal = true,
 		category = "MOBO",

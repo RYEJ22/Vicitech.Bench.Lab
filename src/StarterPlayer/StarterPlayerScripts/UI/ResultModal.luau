@@ -5,6 +5,7 @@
 	Grade (A-D), scrollable Log Pelanggaran SOP, and Ulangi Sesi / Menu Utama actions.
 ]]
 
+local BenchClientTypes = require(script.Parent.BenchClientTypes)
 local UITheme = require(script.Parent.UITheme)
 
 export type ResultCallbacks = {
@@ -15,7 +16,7 @@ export type ResultCallbacks = {
 }
 
 export type ResultModalHandle = {
-	Show: (payload: { [string]: any }) -> (),
+	Show: (payload: BenchClientTypes.ClientReportPayload) -> (),
 	Hide: () -> (),
 	IsVisible: () -> boolean,
 	Destroy: () -> (),
@@ -263,7 +264,7 @@ function ResultModal.Create(parentGui: ScreenGui, callbacks: ResultCallbacks): R
 		end
 	end
 
-	local function show(payload: { [string]: any })
+	local function show(payload: BenchClientTypes.ClientReportPayload)
 		clearLogRows()
 
 		local passed = payload.passed == true
@@ -297,38 +298,27 @@ function ResultModal.Create(parentGui: ScreenGui, callbacks: ResultCallbacks): R
 			appendLogLine(UITheme.Localize(payload.fail_reason_key), Colors.DANGER, true)
 		end
 
-		local rawViolations = if typeof(payload.violation_log) == "table"
-			then payload.violation_log :: { { severity: string?, penalty: number?, msg_key: string? } }
-			elseif typeof(payload.violations) == "table" then payload.violations :: {
-				{
-					severity: string?,
-					penalty: number?,
-					msg_key: string?,
-				}
-			}
+		local rawViolations: { BenchClientTypes.ClientViolation } = if payload.violation_log ~= nil
+			then payload.violation_log
+			elseif payload.violations ~= nil then payload.violations
 			else {}
 
 		if #rawViolations == 0 then
 			appendLogLine(UITheme.Localize("UI_RESULT_NO_VIOLATIONS"), Colors.SUCCESS, true)
 		else
 			for _, item in rawViolations do
-				local sev = if typeof(item.severity) == "string" then item.severity else "MINOR"
-				local penalty = if typeof(item.penalty) == "number" then math.floor(item.penalty + 0.5) else 0
+				local sev = item.severity
+				local penalty = math.floor(item.penalty + 0.5)
 				local msg = UITheme.Localize(item.msg_key)
 				local lineColor = if sev == "FATAL" then Colors.DANGER else Colors.WARNING
 				appendLogLine(`[{sev} -{penalty}] {msg}`, lineColor, false)
 			end
 		end
 
-		if typeof(payload.failed_checks) == "table" then
-			local failedChecks = payload.failed_checks :: { unknown }
-			if #failedChecks > 0 then
-				appendLogLine(UITheme.Localize("UI_RESULT_MISSING_CHECKS"), Colors.INK_MUTED, true)
-				for _, failKey in failedChecks do
-					if typeof(failKey) == "string" then
-						appendLogLine(`• {UITheme.Localize(failKey)}`, Colors.WARNING, false)
-					end
-				end
+		if payload.failed_checks ~= nil and #payload.failed_checks > 0 then
+			appendLogLine(UITheme.Localize("UI_RESULT_MISSING_CHECKS"), Colors.INK_MUTED, true)
+			for _, failKey in payload.failed_checks do
+				appendLogLine(`• {UITheme.Localize(failKey)}`, Colors.WARNING, false)
 			end
 		end
 

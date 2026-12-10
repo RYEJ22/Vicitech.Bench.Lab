@@ -7,6 +7,7 @@
 
 local Players = game:GetService("Players")
 
+local BenchClientTypes = require(script.Parent.BenchClientTypes)
 local UITheme = require(script.Parent.UITheme)
 
 export type DiagnosticCallbacks = {
@@ -17,7 +18,7 @@ export type DiagnosticCallbacks = {
 
 export type DiagnosticToolbarHandle = {
 	SetVisible: (visible: boolean) -> (),
-	ShowResult: (payload: { [string]: any }) -> (),
+	ShowResult: (payload: BenchClientTypes.ClientDiagnosticPayload) -> (),
 	ClearTool: () -> (),
 	Destroy: () -> (),
 }
@@ -25,6 +26,7 @@ export type DiagnosticToolbarHandle = {
 local ATTR_DIAG_TOOL = "SelectedDiagnosticTool"
 local ATTR_DIAG_RAIL = "SelectedMultimeterRail"
 local ATTR_SELECTED_PART = "SelectedBenchPartId"
+local ATTR_REMOVE_MODE = "RemoveModeActive"
 
 local Colors = UITheme.Colors
 
@@ -270,6 +272,7 @@ function DiagnosticToolbar.Create(parentFrame: Frame, callbacks: DiagnosticCallb
 				return
 			end
 			localPlayer:SetAttribute(ATTR_SELECTED_PART, "")
+			localPlayer:SetAttribute(ATTR_REMOVE_MODE, false)
 			localPlayer:SetAttribute(ATTR_DIAG_TOOL, "VISUAL_INSPECT")
 			callbacks.onShowHint(UITheme.Localize("DIAG_HINT_TAP_VISUAL"), Colors.ACCENT)
 		end)
@@ -280,6 +283,7 @@ function DiagnosticToolbar.Create(parentFrame: Frame, callbacks: DiagnosticCallb
 		postBtn.Activated:Connect(function()
 			callbacks.onClickSound()
 			localPlayer:SetAttribute(ATTR_SELECTED_PART, "")
+			localPlayer:SetAttribute(ATTR_REMOVE_MODE, false)
 			localPlayer:SetAttribute(ATTR_DIAG_TOOL, "POST_CARD")
 			callbacks.onProbe("POST_CARD", "Motherboard", nil)
 		end)
@@ -295,6 +299,7 @@ function DiagnosticToolbar.Create(parentFrame: Frame, callbacks: DiagnosticCallb
 				return
 			end
 			localPlayer:SetAttribute(ATTR_SELECTED_PART, "")
+			localPlayer:SetAttribute(ATTR_REMOVE_MODE, false)
 			local rawRail = localPlayer:GetAttribute(ATTR_DIAG_RAIL)
 			if typeof(rawRail) ~= "string" or rawRail == "" then
 				localPlayer:SetAttribute(ATTR_DIAG_RAIL, "ATX_24pin")
@@ -312,26 +317,23 @@ function DiagnosticToolbar.Create(parentFrame: Frame, callbacks: DiagnosticCallb
 		end)
 	)
 
-	local function showResult(payload: { [string]: any })
+	local function showResult(payload: BenchClientTypes.ClientDiagnosticPayload)
 		local tool = payload.tool
-		if tool == "VISUAL_INSPECT" and typeof(payload.visual_clue) == "table" then
-			local clue = payload.visual_clue :: { slot: string?, fault_detected: boolean?, clue_key: string? }
+		if tool == "VISUAL_INSPECT" and payload.visual_clue ~= nil then
+			local clue = payload.visual_clue
 			local fault = clue.fault_detected == true
 			local accent = if fault then Colors.WARNING else Colors.SUCCESS
-			readoutTitle.Text = `{UITheme.Localize("DIAG_TOOL_VISUAL")} — {tostring(clue.slot or "")}`
+			readoutTitle.Text = `{UITheme.Localize("DIAG_TOOL_VISUAL")} — {clue.slot}`
 			readoutStroke.Color = accent
-			primaryValueLabel.Text = if fault then "TEMUAN FISIK" else "NORMAL"
+			primaryValueLabel.Text = if fault
+				then UITheme.Localize("DIAG_VISUAL_BADGE_FAULT")
+				else UITheme.Localize("DIAG_VISUAL_BADGE_NORMAL")
 			primaryValueLabel.TextColor3 = accent
 			detailBodyLabel.Text = UITheme.Localize(clue.clue_key)
 			readoutCard.Visible = true
-		elseif tool == "POST_CARD" and typeof(payload.post_report) == "table" then
-			local rep = payload.post_report :: {
-				powered: boolean?,
-				display_code: string?,
-				beep_key: string?,
-				meaning_key: string?,
-			}
-			local code = tostring(rep.display_code or "--")
+		elseif tool == "POST_CARD" and payload.post_report ~= nil then
+			local rep = payload.post_report
+			local code = rep.display_code
 			local isOk = rep.powered == true and code == "A0"
 			local accent = if isOk then Colors.SUCCESS elseif rep.powered == true then Colors.WARNING else Colors.DANGER
 			readoutTitle.Text = UITheme.Localize("DIAG_TOOL_POST")
@@ -340,13 +342,8 @@ function DiagnosticToolbar.Create(parentFrame: Frame, callbacks: DiagnosticCallb
 			primaryValueLabel.TextColor3 = accent
 			detailBodyLabel.Text = `{UITheme.Localize(rep.beep_key)}\n{UITheme.Localize(rep.meaning_key)}`
 			readoutCard.Visible = true
-		elseif tool == "MULTIMETER" and typeof(payload.multimeter_report) == "table" then
-			local mm = payload.multimeter_report :: {
-				powered: boolean?,
-				rail_group: string?,
-				status_key: string?,
-				entries: { { label: string?, formatted: string?, voltage: number? } }?,
-			}
+		elseif tool == "MULTIMETER" and payload.multimeter_report ~= nil then
+			local mm = payload.multimeter_report
 			local powered = mm.powered == true
 			local isFault = powered and mm.status_key == "DIAG_MM_ZERO_FAULT"
 			local accent = if isFault then Colors.DANGER elseif powered then Colors.SUCCESS else Colors.INK_MUTED
@@ -354,14 +351,39 @@ function DiagnosticToolbar.Create(parentFrame: Frame, callbacks: DiagnosticCallb
 			readoutStroke.Color = accent
 
 			local readingParts: { string } = {}
-			if mm.entries ~= nil then
-				for _, entry in mm.entries do
-					table.insert(readingParts, `{entry.label or "Rail"}: {entry.formatted or "0.00 V"}`)
-				end
+			for _, entry in mm.entries do
+				table.insert(readingParts, `{entry.label}: {entry.formatted}`)
 			end
 			primaryValueLabel.Text = if #readingParts > 0 then table.concat(readingParts, "  |  ") else "0.00 V"
 			primaryValueLabel.TextColor3 = accent
 			detailBodyLabel.Text = UITheme.Localize(mm.status_key)
+			readoutCard.Visible = true
+		elseif tool == "STRESS_TEST" then
+			readoutTitle.Text = UITheme.Localize("DIAG_TOOL_STRESS")
+			local stress = payload.stress_test
+			if stress == nil then
+				readoutStroke.Color = Colors.INK_MUTED
+				primaryValueLabel.Text = UITheme.Localize("DIAG_STRESS_NO_DISPLAY")
+				primaryValueLabel.TextColor3 = Colors.INK_MUTED
+				detailBodyLabel.Text = UITheme.Localize("DIAG_STRESS_UNPOWERED")
+			else
+				local dispOk = stress.display_out == true
+				local cpuT = math.floor((stress.cpu_temp_load or 0) + 0.5)
+				local gpuT = math.floor((stress.gpu_temp_load or 0) + 0.5)
+				local watt = math.floor((stress.system_watt or 0) + 0.5)
+				local healthy = dispOk and cpuT <= 80 and gpuT <= 80
+				local accent = if healthy then Colors.SUCCESS else Colors.WARNING
+				readoutStroke.Color = accent
+				primaryValueLabel.Text = `CPU {cpuT}C  |  GPU {gpuT}C  |  {watt}W`
+				primaryValueLabel.TextColor3 = accent
+				local dispText = if dispOk
+					then UITheme.Localize("DIAG_STRESS_DISPLAY_OK")
+					else UITheme.Localize("DIAG_STRESS_NO_DISPLAY")
+				local summaryText = if healthy
+					then UITheme.Localize("DIAG_STRESS_SUMMARY_OK")
+					else UITheme.Localize("DIAG_STRESS_SUMMARY_WARN")
+				detailBodyLabel.Text = `{dispText}\n{summaryText}`
+			end
 			readoutCard.Visible = true
 		end
 	end

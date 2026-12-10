@@ -19,6 +19,44 @@ export type MultimeterEntry = {
 	formatted: string,
 }
 
+export type VisualClueReport = {
+	slot: string,
+	fault_detected: boolean,
+	clue_key: string,
+}
+
+export type PostCardReport = {
+	powered: boolean,
+	display_code: string,
+	beep_key: string,
+	meaning_key: string,
+}
+
+export type MultimeterReport = {
+	powered: boolean,
+	rail_group: string,
+	status_key: string,
+	entries: { MultimeterEntry },
+}
+
+export type DiagnosticToolResponse = {
+	ok: boolean,
+	err_key: string?,
+	tool: SOPValidator.DiagnosticTool?,
+	target_slot: string?,
+	sop_score: number?,
+	status: SOPValidator.SessionStatus?,
+	instant_fail: boolean?,
+	fail_reason_key: string?,
+	violations: { SOPValidator.Violation }?,
+	violation_log: { SOPValidator.Violation }?,
+	disclaimer_key: string?,
+	stress_test: SOPValidator.StressTestReading?,
+	visual_clue: VisualClueReport?,
+	post_report: PostCardReport?,
+	multimeter_report: MultimeterReport?,
+}
+
 type RailSpec = {
 	key: string,
 	label: string,
@@ -58,17 +96,22 @@ local function findFirstRAM(state: SOPValidator.BenchState): SOPValidator.Instal
 	return nil
 end
 
+local function isHealthyPart(part: SOPValidator.InstalledPartState?): boolean
+	return part ~= nil and (part.health == nil or part.health == "HEALTHY")
+end
+
 local function evaluateVisualInspect(state: SOPValidator.BenchState, targetSlot: string): (boolean, string)
 	local part = findInstalled(state, targetSlot)
 	if part == nil then
 		return false, "DIAG_VISUAL_SLOT_EMPTY"
 	end
 
-	if part.health == "BENT_PINS" or (targetSlot == "CPU" and part.health ~= "HEALTHY") then
+	local isDamaged = part.health ~= nil and part.health ~= "HEALTHY"
+	if targetSlot == "CPU" and isDamaged then
 		return true, "DIAG_VISUAL_CPU_BENT_PINS"
-	elseif part.health == "BULGING_CAPS" or (targetSlot == "Motherboard" and part.health ~= "HEALTHY") then
+	elseif targetSlot == "Motherboard" and isDamaged then
 		return true, "DIAG_VISUAL_BULGING_CAPS"
-	elseif part.health ~= "HEALTHY" then
+	elseif isDamaged then
 		return true, "DIAG_VISUAL_COMPONENT_DAMAGED"
 	elseif targetSlot == "Motherboard" and part.standoffs_ok == false then
 		return true, "DIAG_VISUAL_NO_STANDOFFS"
@@ -87,7 +130,8 @@ end
 
 local function evaluatePostCard(
 	state: SOPValidator.BenchState,
-	basePostCode: string?
+	basePostCode: string?,
+	components: { [string]: SOPValidator.ComponentSpec }
 ): (boolean, string, string, string)
 	local isPowered = state.ac_cord_plugged and state.psu_switch_on
 	if not isPowered then
@@ -100,22 +144,21 @@ local function evaluatePostCard(
 	local ramPart = findFirstRAM(state)
 	local gpuPart = findInstalled(state, "GPU")
 
-	if
-		psuPart == nil
-		or psuPart.health ~= "HEALTHY"
-		or moboPart == nil
-		or moboPart.health ~= "HEALTHY"
-		or cpuPart == nil
-		or cpuPart.health ~= "HEALTHY"
-	then
+	if not isHealthyPart(psuPart) or not isHealthyPart(moboPart) or not isHealthyPart(cpuPart) then
 		return true, "00", "DIAG_POST_BEEP_NONE", "DIAG_POST_CODE_00"
 	end
 
-	if ramPart == nil or ramPart.seated_ok == false or ramPart.health ~= "HEALTHY" or basePostCode == "POST_55" then
+	if ramPart == nil or not isHealthyPart(ramPart) or ramPart.seated_ok == false or basePostCode == "POST_55" then
 		return true, "55", "DIAG_POST_BEEP_3_LONG", "DIAG_POST_CODE_55"
 	end
 
-	if gpuPart == nil or gpuPart.health ~= "HEALTHY" or basePostCode == "POST_d6" then
+	local cpuSpec = if cpuPart ~= nil then components[cpuPart.id] else nil
+	local hasIgpu = cpuSpec ~= nil and cpuSpec.has_igpu == true
+	if
+		basePostCode == "POST_d6"
+		or (not hasIgpu and gpuPart == nil)
+		or (gpuPart ~= nil and not isHealthyPart(gpuPart))
+	then
 		return true, "d6", "DIAG_POST_BEEP_1L_3S", "DIAG_POST_CODE_D6"
 	end
 
@@ -158,7 +201,7 @@ local function evaluateMultimeter(
 		return false, railGroup, "DIAG_MM_UNPOWERED_SAFE", entries
 	end
 
-	if psuPart == nil or psuPart.health ~= "HEALTHY" then
+	if not isHealthyPart(psuPart) then
 		for _, spec in specs do
 			table.insert(entries, {
 				rail_key = spec.key,
@@ -195,16 +238,36 @@ function DiagnosticService.EvaluateTool(
 	tool: SOPValidator.DiagnosticTool,
 	targetSlot: string,
 	railKey: string?
-): { [string]: any }
-	local baseResult = SessionManager.HandleDiagnostic(player, tool, targetSlot, railKey)
+): DiagnosticToolResponse
+	local dispatchRailKey = if tool == "MULTIMETER" then nil else railKey
+	local baseResult = SessionManager.HandleDiagnostic(player, tool, targetSlot, dispatchRailKey)
 	if baseResult.ok ~= true then
-		return baseResult :: { [string]: any }
+		return {
+			ok = false,
+			err_key = baseResult.err_key,
+			tool = baseResult.tool,
+			target_slot = baseResult.target_slot,
+			sop_score = baseResult.sop_score,
+			status = baseResult.status,
+			instant_fail = baseResult.instant_fail,
+			fail_reason_key = baseResult.fail_reason_key,
+			violations = baseResult.violations,
+			violation_log = baseResult.violation_log,
+			disclaimer_key = baseResult.disclaimer_key,
+		}
 	end
 
 	local session = SessionManager.GetActiveSession(player)
 	local scenario = SessionManager.GetActiveScenario(player)
 	if session == nil or scenario == nil then
-		return baseResult :: { [string]: any }
+		return {
+			ok = baseResult.ok,
+			err_key = baseResult.err_key,
+			tool = baseResult.tool,
+			target_slot = baseResult.target_slot,
+			sop_score = baseResult.sop_score,
+			violations = baseResult.violations,
+		}
 	end
 
 	if tool == "VISUAL_INSPECT" then
@@ -222,7 +285,8 @@ function DiagnosticService.EvaluateTool(
 			},
 		}
 	elseif tool == "POST_CARD" then
-		local powered, displayCode, beepKey, meaningKey = evaluatePostCard(session.state, baseResult.post_code)
+		local powered, displayCode, beepKey, meaningKey =
+			evaluatePostCard(session.state, baseResult.post_code, SessionManager.GetComponentsCatalog())
 		return {
 			ok = true,
 			tool = tool,
@@ -255,7 +319,15 @@ function DiagnosticService.EvaluateTool(
 		}
 	end
 
-	return baseResult :: { [string]: any }
+	return {
+		ok = baseResult.ok,
+		err_key = baseResult.err_key,
+		tool = baseResult.tool,
+		target_slot = baseResult.target_slot,
+		sop_score = baseResult.sop_score,
+		violations = baseResult.violations,
+		stress_test = baseResult.stress_test,
+	}
 end
 
 return table.freeze(DiagnosticService)
