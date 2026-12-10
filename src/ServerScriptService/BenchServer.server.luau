@@ -5,13 +5,14 @@
 	strict runtime payload validation, and session lifecycle cleanup (PRD v2.6).
 ]]
 
-local AnalyticsService = game:GetService("AnalyticsService")
 local CollectionService = game:GetService("CollectionService")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local ServerStorage = game:GetService("ServerStorage")
 local Workspace = game:GetService("Workspace")
 
+local AnalyticsTracker = require(script.Parent:WaitForChild("AnalyticsTracker"))
+local DiagnosticService = require(script.Parent:WaitForChild("DiagnosticService"))
 local ServerModules = ServerStorage:WaitForChild("ServerModules")
 local SOPValidator = require(ServerModules:WaitForChild("SOPValidator"))
 local SessionManager = require(ServerModules:WaitForChild("SessionManager"))
@@ -73,88 +74,12 @@ local VALID_TOOLS: { [string]: DiagnosticTool } = {
 }
 
 local rateBuckets: { [number]: RateBucket } = {}
-local loggedEndedSessions: { [number]: number } = {}
 local connections: { RBXScriptConnection } = {}
 
 local function debugLog(message: string)
 	if DEBUG_MODE then
 		print(message)
 	end
-end
-
-local function logSessionStart(player: Player, scenarioId: string, mode: string, scenarioType: string)
-	pcall(function()
-		AnalyticsService:LogProgressionStartEvent(player, scenarioId, 1, scenarioId, {
-			[Enum.AnalyticsCustomFieldKeys.CustomField01.Name] = mode,
-			[Enum.AnalyticsCustomFieldKeys.CustomField02.Name] = scenarioType,
-		})
-	end)
-	pcall(function()
-		AnalyticsService:LogCustomEvent(player, "Bench_Session_Start", 1, {
-			[Enum.AnalyticsCustomFieldKeys.CustomField01.Name] = scenarioId,
-			[Enum.AnalyticsCustomFieldKeys.CustomField02.Name] = mode,
-			[Enum.AnalyticsCustomFieldKeys.CustomField03.Name] = scenarioType,
-		})
-	end)
-end
-
-local function logSOPViolations(
-	player: Player,
-	scenarioId: string,
-	violations: { { severity: string, msg_key: string } }?
-)
-	if violations == nil then
-		return
-	end
-	for _, violation in violations do
-		pcall(function()
-			AnalyticsService:LogCustomEvent(player, "SOP_Violation", 1, {
-				[Enum.AnalyticsCustomFieldKeys.CustomField01.Name] = scenarioId,
-				[Enum.AnalyticsCustomFieldKeys.CustomField02.Name] = violation.severity,
-				[Enum.AnalyticsCustomFieldKeys.CustomField03.Name] = violation.msg_key,
-			})
-		end)
-	end
-end
-
-local function logSessionEndOnce(
-	player: Player,
-	sessionStartedAt: number,
-	scenarioId: string,
-	mode: string,
-	status: string,
-	score: number,
-	passed: boolean
-)
-	if loggedEndedSessions[player.UserId] == sessionStartedAt then
-		return
-	end
-	loggedEndedSessions[player.UserId] = sessionStartedAt
-
-	if passed then
-		pcall(function()
-			AnalyticsService:LogProgressionCompleteEvent(player, scenarioId, 1, scenarioId, {
-				[Enum.AnalyticsCustomFieldKeys.CustomField01.Name] = mode,
-				[Enum.AnalyticsCustomFieldKeys.CustomField02.Name] = tostring(score),
-			})
-		end)
-	else
-		pcall(function()
-			AnalyticsService:LogProgressionFailEvent(player, scenarioId, 1, scenarioId, {
-				[Enum.AnalyticsCustomFieldKeys.CustomField01.Name] = mode,
-				[Enum.AnalyticsCustomFieldKeys.CustomField02.Name] = tostring(score),
-				[Enum.AnalyticsCustomFieldKeys.CustomField03.Name] = status,
-			})
-		end)
-	end
-
-	pcall(function()
-		AnalyticsService:LogCustomEvent(player, "Bench_Scenario_End", score, {
-			[Enum.AnalyticsCustomFieldKeys.CustomField01.Name] = scenarioId,
-			[Enum.AnalyticsCustomFieldKeys.CustomField02.Name] = mode,
-			[Enum.AnalyticsCustomFieldKeys.CustomField03.Name] = status,
-		})
-	end)
 end
 
 local function trackConnection(conn: RBXScriptConnection)
@@ -382,7 +307,7 @@ local function spawnInstalledComponentModel(slotName: string, componentId: strin
 		fallbackPart.Name = slotName
 		fallbackPart.Anchored = true
 		fallbackPart.CanCollide = false
-		fallbackPart.CanQuery = false
+		fallbackPart.CanQuery = true
 		fallbackPart.CastShadow = false
 		fallbackPart.Transparency = 0
 		fallbackPart.Color = Color3.fromRGB(249, 115, 22)
@@ -403,7 +328,7 @@ local function spawnInstalledComponentModel(slotName: string, componentId: strin
 		clone.Anchored = true
 		clone.Transparency = 0
 		clone.CanCollide = false
-		clone.CanQuery = false
+		clone.CanQuery = true
 		if isSmallPart then
 			clone.CastShadow = false
 		end
@@ -413,7 +338,7 @@ local function spawnInstalledComponentModel(slotName: string, componentId: strin
 			desc.Anchored = true
 			desc.Transparency = 0
 			desc.CanCollide = false
-			desc.CanQuery = false
+			desc.CanQuery = true
 			if isSmallPart then
 				desc.CastShadow = false
 			end
@@ -437,18 +362,13 @@ local BenchDiagnostic = getOrCreateRemoteEvent(remotesFolder, "BenchDiagnostic")
 local BenchVerify = getOrCreateRemoteEvent(remotesFolder, "BenchVerify")
 local BenchStateUpdate = getOrCreateRemoteEvent(remotesFolder, "BenchStateUpdate")
 
-local function createExamTimeoutHandler(scenarioId: string, mode: SessionMode)
+local function createExamTimeoutHandler(_scenarioId: string, _mode: SessionMode)
 	return function(targetPlayer: Player, report)
-		local active = SessionManager.GetActiveSession(targetPlayer)
-		local startedAt = if active ~= nil then active.started_at else os.clock()
-		logSessionEndOnce(
+		AnalyticsTracker.LogSessionCompleted(
 			targetPlayer,
-			startedAt,
-			scenarioId,
-			mode,
-			report.status or "FAILED_EXAM",
 			report.final_score or 0,
-			report.passed == true
+			report.passed == true,
+			report.status or "FAILED_EXAM"
 		)
 		if targetPlayer.Parent ~= nil then
 			BenchStateUpdate:FireClient(targetPlayer, "EXAM_TIMEOUT", report)
@@ -460,8 +380,7 @@ local function startSessionAndNotify(player: Player, scenarioId: string, mode: S
 	local initResult = SessionManager.StartSession(player, scenarioId, mode, createExamTimeoutHandler(scenarioId, mode))
 
 	if initResult.ok then
-		loggedEndedSessions[player.UserId] = nil
-		logSessionStart(player, scenarioId, mode, initResult.scenario_type or "UNKNOWN")
+		AnalyticsTracker.LogSessionStart(player, scenarioId, mode, initResult.scenario_type or "UNKNOWN")
 		debugLog(
 			`[BenchServer] Started session '{scenarioId}' ({mode}) for {player.Name} (tray={if initResult.bench_view
 					~= nil
@@ -475,29 +394,22 @@ local function startSessionAndNotify(player: Player, scenarioId: string, mode: S
 	BenchStateUpdate:FireClient(player, "SESSION_STARTED", initResult)
 end
 
-local function handlePostActionResult(
-	player: Player,
-	activeBefore: SessionManager.PlayerSession?,
-	result: SessionManager.ActionResponse
-)
-	if activeBefore ~= nil then
-		logSOPViolations(player, activeBefore.scenario_id, result.violations)
-		if result.instant_fail == true then
-			logSessionEndOnce(
-				player,
-				activeBefore.started_at,
-				activeBefore.scenario_id,
-				activeBefore.mode,
-				result.status or "FAILED_EXAM",
-				result.sop_score or 0,
-				false
-			)
+local function handlePostActionResult(player: Player, result: SessionManager.ActionResponse)
+	if result.violations ~= nil then
+		for _, violation in result.violations do
+			AnalyticsTracker.LogSOPViolation(player, violation.msg_key or violation.rule)
 		end
+	end
+
+	if result.instant_fail == true then
+		AnalyticsTracker.LogSessionCompleted(player, result.sop_score or 0, false, result.status or "FAILED_EXAM")
 	end
 
 	if result.ok then
 		if result.installed_slot ~= nil and result.installed_component_id ~= nil then
 			spawnInstalledComponentModel(result.installed_slot, result.installed_component_id)
+			local allInstalled = result.bench_view ~= nil and #result.bench_view.tray_parts == 0
+			AnalyticsTracker.LogComponentInstalled(player, allInstalled)
 		elseif result.removed_slot ~= nil then
 			removeSpawnedComponentModel(result.removed_slot)
 		end
@@ -555,8 +467,7 @@ trackConnection(RestartSession.OnServerEvent:Connect(function(player: Player)
 
 	local initResult = SessionManager.RestartSession(player, createExamTimeoutHandler(scenarioId, mode))
 	if initResult.ok then
-		loggedEndedSessions[player.UserId] = nil
-		logSessionStart(player, scenarioId, mode, initResult.scenario_type or "UNKNOWN")
+		AnalyticsTracker.LogSessionStart(player, scenarioId, mode, initResult.scenario_type or "UNKNOWN")
 		debugLog(`[BenchServer] Session restarted cleanly for {player.Name}: score={initResult.sop_score}`)
 	else
 		warn(`[BenchServer] RestartSession failed for {player.Name}: {initResult.err_key}`)
@@ -580,9 +491,8 @@ trackConnection(
 			`[BenchServer] InstallComponent received: player={player.Name}, component={componentId}, slot={targetSlot or "AUTO"}`
 		)
 
-		local activeBefore = SessionManager.GetActiveSession(player)
 		local result = SessionManager.HandleInstallComponent(player, componentId, targetSlot)
-		handlePostActionResult(player, activeBefore, result)
+		handlePostActionResult(player, result)
 		BenchStateUpdate:FireClient(player, "ACTION_RESULT", result)
 	end)
 )
@@ -615,7 +525,6 @@ trackConnection(
 					rawTargetSlot
 				)}`
 			)
-			local activeBefore = SessionManager.GetActiveSession(player)
 			local result = SessionManager.HandleAction(
 				player,
 				rawActionId :: string,
@@ -624,7 +533,7 @@ trackConnection(
 				rawExtraParam :: string?
 			)
 
-			handlePostActionResult(player, activeBefore, result)
+			handlePostActionResult(player, result)
 			BenchStateUpdate:FireClient(player, "ACTION_RESULT", result)
 		end
 	)
@@ -648,11 +557,22 @@ trackConnection(
 				return
 			end
 
-			local activeBefore = SessionManager.GetActiveSession(player)
-			local result = SessionManager.HandleDiagnostic(player, tool, rawTargetSlot :: string, rawRailKey :: string?)
+			local result = DiagnosticService.EvaluateTool(player, tool, rawTargetSlot :: string, rawRailKey :: string?)
 
-			if activeBefore ~= nil then
-				logSOPViolations(player, activeBefore.scenario_id, result.violations)
+			local violations = result.violations :: { { rule: string, msg_key: string } }?
+			if violations ~= nil then
+				for _, violation in violations do
+					AnalyticsTracker.LogSOPViolation(player, violation.msg_key or violation.rule)
+				end
+			end
+
+			if result.instant_fail == true then
+				AnalyticsTracker.LogSessionCompleted(
+					player,
+					if typeof(result.sop_score) == "number" then result.sop_score else 0,
+					false,
+					if typeof(result.status) == "string" then result.status else "FAILED_EXAM"
+				)
 			end
 
 			BenchStateUpdate:FireClient(player, "DIAGNOSTIC_RESULT", result)
@@ -665,23 +585,20 @@ trackConnection(BenchVerify.OnServerEvent:Connect(function(player: Player)
 		return
 	end
 
-	local activeBefore = SessionManager.GetActiveSession(player)
 	local report = SessionManager.VerifyCompletion(player)
-	if report.ok and activeBefore ~= nil then
-		logSessionEndOnce(
+	if report.ok then
+		AnalyticsTracker.LogVerificationSubmitted(
 			player,
-			activeBefore.started_at,
-			activeBefore.scenario_id,
-			activeBefore.mode,
-			report.status or "FAILED",
 			report.final_score or 0,
-			report.passed == true
+			report.passed == true,
+			report.status or "FAILED"
 		)
 	end
 	BenchStateUpdate:FireClient(player, "SESSION_REPORT", report)
 end))
 
 trackConnection(Players.PlayerAdded:Connect(function(player: Player)
+	AnalyticsTracker.LogJoinedLab(player)
 	if #Players:GetPlayers() <= 1 then
 		clearSpawnedComponents()
 	end
@@ -691,6 +608,7 @@ trackConnection(Players.PlayerAdded:Connect(function(player: Player)
 end))
 
 for _, existingPlayer in Players:GetPlayers() do
+	AnalyticsTracker.LogJoinedLab(existingPlayer)
 	if SessionManager.GetActiveSession(existingPlayer) == nil then
 		startSessionAndNotify(existingPlayer, DEFAULT_SCENARIO_ID, DEFAULT_MODE)
 	end
@@ -698,7 +616,7 @@ end
 
 trackConnection(Players.PlayerRemoving:Connect(function(player: Player)
 	rateBuckets[player.UserId] = nil
-	loggedEndedSessions[player.UserId] = nil
+	AnalyticsTracker.ClearPlayer(player)
 	SessionManager.EndSession(player)
 end))
 
@@ -709,5 +627,5 @@ game:BindToClose(function()
 	end
 	table.clear(connections)
 	table.clear(rateBuckets)
-	table.clear(loggedEndedSessions)
+	AnalyticsTracker.ClearAll()
 end)

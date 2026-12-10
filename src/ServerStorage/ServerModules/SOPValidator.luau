@@ -201,6 +201,7 @@ export type CompletionEvalResult = {
 	final_score: number,
 	failed_checks: { string },
 	missing_actions: { string },
+	fail_reason_key: string?,
 	disclaimer_key: string,
 }
 
@@ -978,6 +979,7 @@ function SOPValidator.EvaluateCompletion(params: CompletionEvalParams): Completi
 			final_score = finalScore,
 			failed_checks = {},
 			missing_actions = {},
+			fail_reason_key = if params.timed_out then "UI_EXAM_FAIL_TIMEOUT" else "UI_EXAM_FAIL_FATAL",
 			disclaimer_key = DISCLAIMER_KEY,
 		}
 	end

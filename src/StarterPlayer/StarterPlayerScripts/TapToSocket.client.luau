@@ -20,6 +20,7 @@ local DANGER_RED = Color3.fromRGB(239, 68, 68) -- #EF4444
 
 local DEBUG_MODE = true
 local ATTR_SELECTED_PART = "SelectedBenchPartId"
+local ATTR_DIAG_TOOL = "SelectedDiagnosticTool"
 local ATTR_SOCKET_SLOT = "SocketSlot"
 local ATTR_BENCH_PART_ID = "BenchPartId"
 local SOCKET_TAG = "BenchSocket"
@@ -418,6 +419,11 @@ local function findValidSocketAtScreenPos(x: number, y: number): string?
 end
 
 local function handleTapPosition(x: number, y: number)
+	local rawDiagTool = localPlayer:GetAttribute(ATTR_DIAG_TOOL)
+	if typeof(rawDiagTool) == "string" and rawDiagTool ~= "" then
+		return
+	end
+
 	local rawSelected = localPlayer:GetAttribute(ATTR_SELECTED_PART)
 	local selectedPartId = if typeof(rawSelected) == "string" and rawSelected ~= "" then rawSelected else nil
 
@@ -448,6 +454,7 @@ local function handleTapPosition(x: number, y: number)
 		local tappedPartId = resolveBenchPartFromHit(result.Instance)
 		if tappedPartId ~= nil then
 			debugLog(`Bench part selected: {tappedPartId}`)
+			localPlayer:SetAttribute(ATTR_DIAG_TOOL, "")
 			localPlayer:SetAttribute(ATTR_SELECTED_PART, tappedPartId)
 		end
 	end

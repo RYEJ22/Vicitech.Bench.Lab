@@ -10,9 +10,11 @@ local GuiService = game:GetService("GuiService")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local TweenService = game:GetService("TweenService")
+local Workspace = game:GetService("Workspace")
 
 local UIFolder = script.Parent:WaitForChild("UI")
 local BenchCameraController = require(UIFolder:WaitForChild("BenchCameraController"))
+local DiagnosticToolbar = require(UIFolder:WaitForChild("DiagnosticToolbar"))
 local MainMenuOverlay = require(UIFolder:WaitForChild("MainMenuOverlay"))
 local ResultModal = require(UIFolder:WaitForChild("ResultModal"))
 local SOPChecklistSidebar = require(UIFolder:WaitForChild("SOPChecklistSidebar"))
@@ -31,6 +33,7 @@ local WARNING = Colors.WARNING
 local DANGER = Colors.DANGER
 
 local ATTR_SELECTED_PART = "SelectedBenchPartId"
+local ATTR_DIAG_TOOL = "SelectedDiagnosticTool"
 local DEBUG_MODE = true
 local TOAST_DURATION_SEC = 4.0
 local TWEEN_DURATION_SEC = 0.16
@@ -49,6 +52,7 @@ local BenchRequestSync = remotesFolder:WaitForChild("BenchRequestSync") :: Remot
 local RestartSession = remotesFolder:WaitForChild("RestartSession") :: RemoteEvent
 local InstallComponent = remotesFolder:WaitForChild("InstallComponent") :: RemoteEvent
 local BenchAction = remotesFolder:WaitForChild("BenchAction") :: RemoteEvent
+local BenchDiagnostic = remotesFolder:WaitForChild("BenchDiagnostic") :: RemoteEvent
 local BenchVerify = remotesFolder:WaitForChild("BenchVerify") :: RemoteEvent
 local BenchStateUpdate = remotesFolder:WaitForChild("BenchStateUpdate") :: RemoteEvent
 
@@ -132,7 +136,7 @@ modeBadge.Text = UITheme.Localize("UI_HUD_MODE_PRACTICE")
 modeBadge.TextColor3 = INK_MUTED
 modeBadge.TextScaled = true
 UITheme.AddCorner(modeBadge, 6)
-UITheme.AddStroke(modeBadge, BORDER, 1)
+local modeStroke = UITheme.AddStroke(modeBadge, BORDER, 1)
 UITheme.AddTextLimit(modeBadge, 10, 13)
 modeBadge.Parent = topBar
 
@@ -182,18 +186,18 @@ local menuButton, _ = makeTopBarButton("TopMenuButton", 0.12, UITheme.Localize("
 topBar.Parent = hudRoot
 
 -- 2. Educational Toast Banner (Plain Frame, zero nested CanvasGroup)
-local TOAST_REST_POS = UDim2.fromScale(0.5, 0.115)
-local TOAST_HIDDEN_POS = UDim2.fromScale(0.5, 0.09)
+local TOAST_REST_POS = UDim2.fromScale(0.5, 0.194)
+local TOAST_HIDDEN_POS = UDim2.fromScale(0.5, 0.17)
 
 local toastFrame = Instance.new("Frame")
 toastFrame.Name = "EducationalToast"
 toastFrame.AnchorPoint = Vector2.new(0.5, 0)
 toastFrame.Position = TOAST_HIDDEN_POS
-toastFrame.Size = UDim2.fromScale(0.72, 0.082)
+toastFrame.Size = UDim2.fromScale(0.46, 0.068)
 toastFrame.BackgroundColor3 = SURFACE_ALT
 toastFrame.BackgroundTransparency = 0.04
 toastFrame.Visible = false
-toastFrame.ZIndex = 6
+toastFrame.ZIndex = 9
 UITheme.AddCorner(toastFrame, 8)
 local toastStroke = UITheme.AddStroke(toastFrame, WARNING, 2)
 UITheme.AddMinTouchConstraint(toastFrame, 240, 44)
@@ -207,7 +211,7 @@ toastLabel.Text = ""
 toastLabel.TextColor3 = INK
 toastLabel.TextScaled = true
 toastLabel.TextWrapped = true
-toastLabel.ZIndex = 7
+toastLabel.ZIndex = 10
 UITheme.AddPadding(toastLabel, 10, 10, 4, 4)
 UITheme.AddTextLimit(toastLabel, 11, 15)
 toastLabel.Parent = toastFrame
@@ -389,9 +393,26 @@ local lastBenchView: { [string]: any }? = nil
 local activeToastTween: Tween? = nil
 local activeToastTimer: thread? = nil
 local examTimerThread: thread? = nil
-local examRemainingSec = 0
+local examEndsAt = 0
+
+local showToast: (message: string, accentColor: Color3) -> ()
 
 local cameraController = BenchCameraController.Create()
+
+local diagnosticToolbar = DiagnosticToolbar.Create(hudRoot, {
+	onProbe = function(tool: string, targetSlot: string, railKey: string?)
+		debugLog(`[HUDController] BenchDiagnostic probe: tool={tool}, slot={targetSlot}, rail={tostring(railKey)}`)
+		BenchDiagnostic:FireServer(tool, targetSlot, railKey)
+	end,
+	onShowHint = function(message: string, color: Color3)
+		if currentMode ~= "EXAM" then
+			showToast(message, color)
+		end
+	end,
+	onClickSound = function()
+		SoundFeedback.PlayClick()
+	end,
+})
 
 local function updateCameraButtonVisual()
 	local focused = cameraController.IsFocused()
@@ -411,6 +432,8 @@ local function triggerSessionRestart()
 	SoundFeedback.PlayClick()
 	isVerified = false
 	localPlayer:SetAttribute(ATTR_SELECTED_PART, "")
+	localPlayer:SetAttribute(ATTR_DIAG_TOOL, "")
+	diagnosticToolbar.ClearTool()
 	RestartSession:FireServer()
 end
 
@@ -422,6 +445,8 @@ local resultModal = ResultModal.Create(screenGui, {
 		menuActive = true
 		hudRoot.Visible = false
 		checklistSidebar.SetVisible(false)
+		diagnosticToolbar.ClearTool()
+		diagnosticToolbar.SetVisible(false)
 		cameraController.SetFocus(false)
 		updateCameraButtonVisual()
 		localPlayer:SetAttribute(ATTR_SELECTED_PART, "")
@@ -438,6 +463,8 @@ mainMenuOverlay = MainMenuOverlay.Create(screenGui, {
 		menuActive = false
 		isVerified = false
 		resultModal.Hide()
+		diagnosticToolbar.ClearTool()
+		diagnosticToolbar.SetVisible(true)
 		hudRoot.Visible = true
 		checklistSidebar.SetVisible(true)
 		BenchStartSession:FireServer(scenarioId, mode)
@@ -450,10 +477,16 @@ mainMenuOverlay = MainMenuOverlay.Create(screenGui, {
 screenGui.Parent = playerGui
 
 local function cancelExamCountdown()
+	examEndsAt = 0
 	if examTimerThread ~= nil then
 		pcall(task.cancel, examTimerThread)
 		examTimerThread = nil
 	end
+end
+
+local function resetModeBadgeAppearance()
+	modeBadge.TextColor3 = INK_MUTED
+	modeStroke.Color = BORDER
 end
 
 local function updateScoreDisplay(score: number)
@@ -491,7 +524,7 @@ local function updatePowerAndPrepButtons(benchView: { [string]: any })
 	plasticStroke.Color = if plasticDone then SUCCESS else BORDER
 end
 
-local function showToast(message: string, accentColor: Color3)
+showToast = function(message: string, accentColor: Color3)
 	if message == "" or menuActive then
 		return
 	end
@@ -623,6 +656,7 @@ local function rebuildComponentTray(trayParts: { string }?, spareParts: { string
 			trayConnections,
 			btn.Activated:Connect(function()
 				SoundFeedback.PlayClick()
+				localPlayer:SetAttribute(ATTR_DIAG_TOOL, "")
 				debugLog(`[HUDController] Tray button clicked: {compId} (autoSocket={autoSocketEnabled})`)
 				if autoSocketEnabled then
 					localPlayer:SetAttribute(ATTR_SELECTED_PART, "")
@@ -651,22 +685,29 @@ local function rebuildComponentTray(trayParts: { string }?, spareParts: { string
 	syncTraySelectionVisuals()
 end
 
-local function startExamCountdown(seconds: number)
+local function startExamCountdown(endsAtServerTime: number)
 	cancelExamCountdown()
-	examRemainingSec = math.max(0, math.floor(seconds))
+	examEndsAt = endsAtServerTime
 	local examPrefix = UITheme.Localize("UI_HUD_MODE_EXAM")
 
 	examTimerThread = task.spawn(function()
-		while examRemainingSec >= 0 and currentMode == "EXAM" do
-			local mins = examRemainingSec // 60
-			local secs = examRemainingSec % 60
+		while currentMode == "EXAM" and examEndsAt > 0 do
+			local remaining = math.max(0, math.ceil(examEndsAt - Workspace:GetServerTimeNow()))
+			local mins = remaining // 60
+			local secs = remaining % 60
 			local secStr = if secs < 10 then `0{secs}` else `{secs}`
 			modeBadge.Text = `{examPrefix} {mins}:{secStr}`
-			if examRemainingSec <= 0 then
+			if remaining <= 30 then
+				modeBadge.TextColor3 = DANGER
+				modeStroke.Color = DANGER
+			else
+				modeBadge.TextColor3 = INK_MUTED
+				modeStroke.Color = BORDER
+			end
+			if remaining <= 0 then
 				break
 			end
-			task.wait(1)
-			examRemainingSec -= 1
+			task.wait(0.25)
 		end
 	end)
 end
@@ -683,7 +724,10 @@ trackConnection(menuButton.Activated:Connect(function()
 	SoundFeedback.PlayClick()
 	menuActive = true
 	cancelExamCountdown()
+	resetModeBadgeAppearance()
 	resultModal.Hide()
+	diagnosticToolbar.ClearTool()
+	diagnosticToolbar.SetVisible(false)
 	hudRoot.Visible = false
 	checklistSidebar.SetVisible(false)
 	cameraController.SetFocus(false)
@@ -763,11 +807,21 @@ trackConnection(BenchStateUpdate.OnClientEvent:Connect(function(eventType: unkno
 				payload.components_meta :: { [string]: { name: string?, category: string?, tooltip_key: string? } }
 		end
 		resultModal.Hide()
+		diagnosticToolbar.ClearTool()
 		localPlayer:SetAttribute(ATTR_SELECTED_PART, "")
 		titleLabel.Text = UITheme.Localize(payload.title_key)
 		currentMode = if payload.mode == "EXAM" then "EXAM" else "PRACTICE"
-		if currentMode == "EXAM" and typeof(payload.time_limit_sec) == "number" then
-			startExamCountdown(payload.time_limit_sec)
+		checklistSidebar.SetExamMode(currentMode == "EXAM")
+		resetModeBadgeAppearance()
+		if currentMode == "EXAM" then
+			local attrEndsAt = localPlayer:GetAttribute("ExamEndsAt")
+			local targetEndsAt = if typeof(payload.exam_ends_at) == "number"
+				then payload.exam_ends_at
+				elseif typeof(attrEndsAt) == "number" and attrEndsAt > 0 then attrEndsAt
+				elseif typeof(payload.time_limit_sec) == "number" then Workspace:GetServerTimeNow()
+					+ payload.time_limit_sec
+				else Workspace:GetServerTimeNow() + 300
+			startExamCountdown(targetEndsAt)
 		else
 			cancelExamCountdown()
 			modeBadge.Text = UITheme.Localize("UI_HUD_MODE_PRACTICE")
@@ -820,12 +874,23 @@ trackConnection(BenchStateUpdate.OnClientEvent:Connect(function(eventType: unkno
 		if typeof(payload.sop_score) == "number" then
 			updateScoreDisplay(payload.sop_score)
 		end
+		if payload.ok == true then
+			diagnosticToolbar.ShowResult(payload)
+		end
 		local violations = payload.violations :: { { severity: string?, msg_key: string? } }?
 		if violations ~= nil and #violations > 0 then
 			SoundFeedback.PlayWarningBuzzer()
 			showToast(UITheme.Localize(violations[1].msg_key), WARNING)
+		elseif payload.ok ~= true and typeof(payload.err_key) == "string" then
+			SoundFeedback.PlayWarningBuzzer()
+			showToast(UITheme.Localize(payload.err_key), WARNING)
 		else
 			SoundFeedback.PlaySnapSuccess()
+		end
+		if payload.instant_fail == true then
+			cancelExamCountdown()
+			diagnosticToolbar.ClearTool()
+			resultModal.Show(payload)
 		end
 	elseif eventType == "SESSION_REPORT" or eventType == "EXAM_TIMEOUT" then
 		if payload.ok == true then
@@ -873,6 +938,7 @@ script.Destroying:Connect(function()
 	end
 	table.clear(trayConnections)
 	cameraController.Destroy()
+	diagnosticToolbar.Destroy()
 	checklistSidebar.Destroy()
 	mainMenuOverlay.Destroy()
 	resultModal.Destroy()

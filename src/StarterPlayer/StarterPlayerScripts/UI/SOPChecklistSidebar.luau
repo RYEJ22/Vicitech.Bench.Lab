@@ -9,6 +9,7 @@ local UITheme = require(script.Parent.UITheme)
 
 export type ChecklistHandle = {
 	UpdateState: (benchView: { [string]: any }?, verified: boolean) -> (),
+	SetExamMode: (isExam: boolean) -> (),
 	SetVisible: (visible: boolean) -> (),
 	Destroy: () -> (),
 }
@@ -48,8 +49,11 @@ function SOPChecklistSidebar.Create(parentGui: ScreenGui, onClickSound: () -> ()
 	local connections: { RBXScriptConnection } = {}
 	local userExplicitToggle = false
 	local rootVisible = false
+	local examMode = false
 	local expanded = parentGui.AbsoluteSize.X >= MOBILE_BREAKPOINT_PX
 	local rowLabels: { [string]: TextLabel } = {}
+	local latestBenchView: { [string]: any }? = nil
+	local latestVerified = false
 
 	local toggleButton = Instance.new("TextButton")
 	toggleButton.Name = "ChecklistToggleButton"
@@ -139,12 +143,30 @@ function SOPChecklistSidebar.Create(parentGui: ScreenGui, onClickSound: () -> ()
 
 	local listLayout = Instance.new("UIListLayout")
 	listLayout.FillDirection = Enum.FillDirection.Vertical
+	listLayout.SortOrder = Enum.SortOrder.LayoutOrder
 	listLayout.Padding = UDim.new(0, 4)
 	listLayout.Parent = listScroll
+
+	local examBanner = Instance.new("TextLabel")
+	examBanner.Name = "ExamNoHintsBanner"
+	examBanner.LayoutOrder = 0
+	examBanner.Size = UDim2.new(1, -6, 0, 28)
+	examBanner.AutomaticSize = Enum.AutomaticSize.Y
+	examBanner.BackgroundTransparency = 1
+	examBanner.Font = Enum.Font.GothamBold
+	examBanner.Text = UITheme.Localize("UI_CHECKLIST_EXAM_NO_HINTS")
+	examBanner.TextColor3 = Colors.WARNING
+	examBanner.TextSize = 11
+	examBanner.TextWrapped = true
+	examBanner.TextXAlignment = Enum.TextXAlignment.Left
+	examBanner.Visible = false
+	examBanner.ZIndex = 5
+	examBanner.Parent = listScroll
 
 	for idx, item in CHECKLIST_ITEMS do
 		local row = Instance.new("TextLabel")
 		row.Name = `ChecklistRow_{idx}_{item.id}`
+		row.LayoutOrder = idx
 		row.Size = UDim2.new(1, -6, 0, 22)
 		row.AutomaticSize = Enum.AutomaticSize.Y
 		row.BackgroundTransparency = 1
@@ -204,6 +226,8 @@ function SOPChecklistSidebar.Create(parentGui: ScreenGui, onClickSound: () -> ()
 	)
 
 	local function updateState(benchView: { [string]: any }?, verified: boolean)
+		latestBenchView = benchView
+		latestVerified = verified
 		local installed = if benchView ~= nil
 			then benchView.installed_parts :: { [string]: { installed: boolean? } }?
 			else nil
@@ -227,19 +251,34 @@ function SOPChecklistSidebar.Create(parentGui: ScreenGui, onClickSound: () -> ()
 		}
 
 		local completedCount = 0
+		local totalVisible = 0
 		for _, item in CHECKLIST_ITEMS do
+			local row = rowLabels[item.id]
+			if examMode and item.id == "power_safe" then
+				if row ~= nil then
+					row.Visible = false
+				end
+				continue
+			end
+			totalVisible += 1
 			local done = statusMap[item.id] == true
 			if done then
 				completedCount += 1
 			end
-			local row = rowLabels[item.id]
 			if row ~= nil then
+				row.Visible = true
 				row.Text = if done then `[✓] {item.labelText}` else `[ ] {item.labelText}`
 				row.TextColor3 = if done then Colors.SUCCESS else Colors.INK_MUTED
 			end
 		end
 
-		toggleButton.Text = `{UITheme.Localize("UI_CHECKLIST_TITLE")} ({completedCount}/{#CHECKLIST_ITEMS})`
+		toggleButton.Text = `{UITheme.Localize("UI_CHECKLIST_TITLE")} ({completedCount}/{totalVisible})`
+	end
+
+	local function setExamMode(isExam: boolean)
+		examMode = isExam
+		examBanner.Visible = isExam
+		updateState(latestBenchView, latestVerified)
 	end
 
 	local function setVisible(visible: boolean)
@@ -265,6 +304,7 @@ function SOPChecklistSidebar.Create(parentGui: ScreenGui, onClickSound: () -> ()
 
 	return {
 		UpdateState = updateState,
+		SetExamMode = setExamMode,
 		SetVisible = setVisible,
 		Destroy = destroy,
 	}

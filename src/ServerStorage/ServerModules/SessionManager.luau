@@ -5,8 +5,10 @@
 	and exam timer management for ViciTech Bench Lab (PRD v2.6).
 ]]
 
+local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local ServerStorage = game:GetService("ServerStorage")
+local Workspace = game:GetService("Workspace")
 
 local SOPValidator = require(script.Parent.SOPValidator)
 
@@ -71,6 +73,7 @@ export type PlayerSession = {
 	timed_out: boolean,
 	started_at: number,
 	time_limit_sec: number?,
+	exam_ends_at: number?,
 	exam_timer: thread?,
 	violation_log: { SOPValidator.Violation },
 	state: SOPValidator.BenchState,
@@ -108,6 +111,7 @@ export type ClientSessionInit = {
 	assembly_scope: SOPValidator.AssemblyScope?,
 	mode: SOPValidator.SessionMode?,
 	time_limit_sec: number?,
+	exam_ends_at: number?,
 	sop_score: number?,
 	title_key: string?,
 	symptom_key: string?,
@@ -127,6 +131,7 @@ export type ActionResponse = {
 	sop_score: number?,
 	status: SOPValidator.SessionStatus?,
 	instant_fail: boolean?,
+	fail_reason_key: string?,
 	violations: { SOPValidator.Violation }?,
 	violation_log: { SOPValidator.Violation }?,
 	bench_view: ClientBenchView?,
@@ -139,7 +144,12 @@ export type DiagnosticResponse = {
 	tool: SOPValidator.DiagnosticTool?,
 	target_slot: string?,
 	sop_score: number?,
+	status: SOPValidator.SessionStatus?,
+	instant_fail: boolean?,
+	fail_reason_key: string?,
 	violations: { SOPValidator.Violation }?,
+	violation_log: { SOPValidator.Violation }?,
+	disclaimer_key: string?,
 	multimeter: SOPValidator.MultimeterResult?,
 	post_code: string?,
 	stress_test: SOPValidator.StressTestReading?,
@@ -157,6 +167,7 @@ export type SessionReport = {
 	final_score: number?,
 	failed_checks: { string }?,
 	missing_step_count: number?,
+	fail_reason_key: string?,
 	violation_log: { SOPValidator.Violation }?,
 	edu_summary_key: string?,
 	disclaimer_key: string,
@@ -655,6 +666,18 @@ local function cancelExamTimer(session: PlayerSession)
 	end
 end
 
+local function clearExamAttribute(player: Player?)
+	if player ~= nil and player.Parent ~= nil then
+		player:SetAttribute("ExamEndsAt", 0)
+	end
+end
+
+local function isExamExpired(session: PlayerSession): boolean
+	return session.mode == "EXAM"
+		and session.exam_ends_at ~= nil
+		and Workspace:GetServerTimeNow() >= session.exam_ends_at
+end
+
 local function resolveExamTimeLimit(scenario: ScenarioDef): number
 	local examOverride = scenario.scoring_config.mode_overrides.EXAM
 	local raw = if examOverride ~= nil and examOverride.time_limit_sec ~= nil
@@ -968,6 +991,12 @@ local function buildCompletionReport(session: PlayerSession, scenario: ScenarioD
 
 	session.status = evalResult.status
 	cancelExamTimer(session)
+	clearExamAttribute(Players:GetPlayerByUserId(session.user_id))
+
+	local failReasonKey = evalResult.fail_reason_key
+	if failReasonKey == nil and session.timed_out then
+		failReasonKey = "UI_EXAM_FAIL_TIMEOUT"
+	end
 
 	return {
 		ok = true,
@@ -979,6 +1008,7 @@ local function buildCompletionReport(session: PlayerSession, scenario: ScenarioD
 		final_score = evalResult.final_score,
 		failed_checks = evalResult.failed_checks,
 		missing_step_count = #evalResult.missing_actions,
+		fail_reason_key = failReasonKey,
 		violation_log = cloneViolationLog(session.violation_log),
 		edu_summary_key = scenario.edu_summary_key,
 		disclaimer_key = evalResult.disclaimer_key,
@@ -1033,6 +1063,7 @@ local function buildClientSessionInit(
 		assembly_scope = scenario.assembly_scope,
 		mode = session.mode,
 		time_limit_sec = session.time_limit_sec,
+		exam_ends_at = session.exam_ends_at,
 		sop_score = session.sop_score,
 		title_key = scenario.title_key,
 		symptom_key = scenario.symptom_key,
@@ -1069,6 +1100,7 @@ function SessionManager.StartSession(
 
 	local initialState = buildInitialState(baseBuild, scenario.mutations)
 	local timeLimitSec: number? = if mode == "EXAM" then resolveExamTimeLimit(scenario) else nil
+	local examEndsAt: number? = if timeLimitSec ~= nil then Workspace:GetServerTimeNow() + timeLimitSec else nil
 
 	local session: PlayerSession = {
 		user_id = player.UserId,
@@ -1080,12 +1112,14 @@ function SessionManager.StartSession(
 		timed_out = false,
 		started_at = os.clock(),
 		time_limit_sec = timeLimitSec,
+		exam_ends_at = examEndsAt,
 		exam_timer = nil,
 		violation_log = {},
 		state = initialState,
 	}
 
 	activeSessions[player.UserId] = session
+	player:SetAttribute("ExamEndsAt", examEndsAt or 0)
 
 	if mode == "EXAM" and timeLimitSec ~= nil then
 		session.exam_timer = task.delay(timeLimitSec, function()
@@ -1133,6 +1167,23 @@ function SessionManager.HandleInstallComponent(player: Player, componentId: stri
 	if session.status ~= "IN_PROGRESS" then
 		return { ok = false, err_key = "ERR_SESSION_ALREADY_ENDED", status = session.status }
 	end
+	if isExamExpired(session) then
+		session.timed_out = true
+		session.status = "FAILED_EXAM"
+		cancelExamTimer(session)
+		clearExamAttribute(player)
+		return {
+			ok = false,
+			err_key = "UI_EXAM_FAIL_TIMEOUT",
+			sop_score = session.sop_score,
+			status = session.status,
+			instant_fail = true,
+			fail_reason_key = "UI_EXAM_FAIL_TIMEOUT",
+			violation_log = cloneViolationLog(session.violation_log),
+			bench_view = buildClientBenchView(session.state),
+			disclaimer_key = DISCLAIMER_KEY,
+		}
+	end
 
 	local catalog = getDataCatalog()
 	local spec = catalog.Components[componentId]
@@ -1163,6 +1214,23 @@ function SessionManager.HandleAction(
 	end
 	if session.status ~= "IN_PROGRESS" then
 		return { ok = false, err_key = "ERR_SESSION_ALREADY_ENDED", status = session.status }
+	end
+	if isExamExpired(session) then
+		session.timed_out = true
+		session.status = "FAILED_EXAM"
+		cancelExamTimer(session)
+		clearExamAttribute(player)
+		return {
+			ok = false,
+			err_key = "UI_EXAM_FAIL_TIMEOUT",
+			sop_score = session.sop_score,
+			status = session.status,
+			instant_fail = true,
+			fail_reason_key = "UI_EXAM_FAIL_TIMEOUT",
+			violation_log = cloneViolationLog(session.violation_log),
+			bench_view = buildClientBenchView(session.state),
+			disclaimer_key = DISCLAIMER_KEY,
+		}
 	end
 
 	local catalog = getDataCatalog()
@@ -1233,6 +1301,10 @@ function SessionManager.HandleAction(
 	if evalResult.instant_fail then
 		session.status = "FAILED_EXAM"
 		cancelExamTimer(session)
+		clearExamAttribute(player)
+		local failReasonKey = if #evalResult.violations > 0
+			then evalResult.violations[1].msg_key
+			else "UI_EXAM_FAIL_FATAL"
 		return {
 			ok = false,
 			action_id = actionId,
@@ -1240,6 +1312,7 @@ function SessionManager.HandleAction(
 			sop_score = session.sop_score,
 			status = session.status,
 			instant_fail = true,
+			fail_reason_key = failReasonKey,
 			violations = evalResult.violations,
 			violation_log = cloneViolationLog(session.violation_log),
 			bench_view = buildClientBenchView(session.state),
@@ -1310,7 +1383,23 @@ function SessionManager.HandleDiagnostic(
 		return { ok = false, err_key = "ERR_NO_ACTIVE_SESSION" }
 	end
 	if session.status ~= "IN_PROGRESS" then
-		return { ok = false, err_key = "ERR_SESSION_ALREADY_ENDED" }
+		return { ok = false, err_key = "ERR_SESSION_ALREADY_ENDED", status = session.status }
+	end
+	if isExamExpired(session) then
+		session.timed_out = true
+		session.status = "FAILED_EXAM"
+		cancelExamTimer(session)
+		clearExamAttribute(player)
+		return {
+			ok = false,
+			err_key = "UI_EXAM_FAIL_TIMEOUT",
+			sop_score = session.sop_score,
+			status = session.status,
+			instant_fail = true,
+			fail_reason_key = "UI_EXAM_FAIL_TIMEOUT",
+			violation_log = cloneViolationLog(session.violation_log),
+			disclaimer_key = DISCLAIMER_KEY,
+		}
 	end
 
 	local catalog = getDataCatalog()
@@ -1441,11 +1530,24 @@ function SessionManager.VerifyCompletion(player: Player): SessionReport
 		}
 	end
 
+	if isExamExpired(session) then
+		session.timed_out = true
+	end
+
 	return buildCompletionReport(session, scenario, catalog)
 end
 
 function SessionManager.GetActiveSession(player: Player): PlayerSession?
 	return activeSessions[player.UserId]
+end
+
+function SessionManager.GetActiveScenario(player: Player): ScenarioDef?
+	local session = activeSessions[player.UserId]
+	if session == nil then
+		return nil
+	end
+	local catalog = getDataCatalog()
+	return catalog.Scenarios[session.scenario_id]
 end
 
 function SessionManager.EndSession(player: Player)
@@ -1454,6 +1556,7 @@ function SessionManager.EndSession(player: Player)
 		cancelExamTimer(session)
 		activeSessions[player.UserId] = nil
 	end
+	clearExamAttribute(player)
 end
 
 function SessionManager.EndAllSessions()

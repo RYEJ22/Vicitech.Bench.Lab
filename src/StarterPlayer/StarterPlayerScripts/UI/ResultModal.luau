@@ -264,6 +264,10 @@ function ResultModal.Create(parentGui: ScreenGui, callbacks: ResultCallbacks): R
 		gradeBadge.TextColor3 = gradeColor
 		gradeStroke.Color = gradeColor
 
+		if typeof(payload.fail_reason_key) == "string" and payload.fail_reason_key ~= "" then
+			appendLogLine(UITheme.Localize(payload.fail_reason_key), Colors.DANGER, true)
+		end
+
 		local rawViolations = if typeof(payload.violation_log) == "table"
 			then payload.violation_log :: { { severity: string?, penalty: number?, msg_key: string? } }
 			elseif typeof(payload.violations) == "table" then payload.violations :: {
