@@ -1,0 +1,6 @@
+# ai-gamedev-toolkit: skills load on demand, not indexed
+.claude/skills/
+.agents/skills/
+.github/skills/
+luau_out/
+build/

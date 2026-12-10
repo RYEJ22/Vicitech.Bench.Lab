@@ -1,0 +1,8 @@
+# Pinned Roblox toolchain — commit this file and run `rokit install`.
+# Rojo 7.7.1+ is required for Roblox Studio Content asset serialization (Nov 2026+).
+
+[tools]
+rojo = "rojo-rbx/rojo@7.7.1"
+selene = "Kampfkarren/selene@0.32.0"
+stylua = "JohnnyMorganz/stylua@2.6.0"
+lune = "lune-org/lune@0.11.1"

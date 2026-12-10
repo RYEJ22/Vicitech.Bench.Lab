@@ -1,0 +1,4 @@
+std = "roblox"
+
+[lints]
+# Keep strict lints active; override individual rules here rather than deleting CI checks.

@@ -1,0 +1,11 @@
+{
+  "languageMode": "strict",
+  "lint": {
+    "*": true
+  },
+  "aliases": {
+    "shared": "./src/ReplicatedStorage/Shared",
+    "data": "./src/ReplicatedStorage/Data",
+    "server": "./src/ServerStorage/ServerModules"
+  }
+}

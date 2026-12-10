@@ -1,0 +1,369 @@
+{
+    "ClassName":  "Model",
+    "Properties":  {
+                       "WorldPivot":  {
+                                          "CFrame":  {
+                                                         "position":  [
+                                                                          0,
+                                                                          0,
+                                                                          0
+                                                                      ],
+                                                         "orientation":  [
+                                                                             [
+                                                                                 1,
+                                                                                 0,
+                                                                                 0
+                                                                             ],
+                                                                             [
+                                                                                 0,
+                                                                                 1,
+                                                                                 0
+                                                                             ],
+                                                                             [
+                                                                                 0,
+                                                                                 0,
+                                                                                 1
+                                                                             ]
+                                                                         ]
+                                                     }
+                                      }
+                   },
+    "Children":  [
+                     {
+                         "Name":  "PCB",
+                         "ClassName":  "Part",
+                         "Properties":  {
+                                            "Anchored":  true,
+                                            "CanCollide":  false,
+                                            "CastShadow":  false,
+                                            "Color":  [
+                                                          0.086,
+                                                          0.396,
+                                                          0.204
+                                                      ],
+                                            "Material":  "SmoothPlastic",
+                                            "Size":  [
+                                                         0.2857,
+                                                         0.0786,
+                                                         0.0107
+                                                     ],
+                                            "CFrame":  {
+                                                           "CFrame":  {
+                                                                          "position":  [
+                                                                                           0,
+                                                                                           0,
+                                                                                           0.0054
+                                                                                       ],
+                                                                          "orientation":  [
+                                                                                              [
+                                                                                                  1,
+                                                                                                  0,
+                                                                                                  0
+                                                                                              ],
+                                                                                              [
+                                                                                                  0,
+                                                                                                  1,
+                                                                                                  0
+                                                                                              ],
+                                                                                              [
+                                                                                                  0,
+                                                                                                  0,
+                                                                                                  1
+                                                                                              ]
+                                                                                          ]
+                                                                      }
+                                                       },
+                                            "TopSurface":  "Smooth",
+                                            "BottomSurface":  "Smooth"
+                                        }
+                     },
+                     {
+                         "Name":  "M2Fingers",
+                         "ClassName":  "Part",
+                         "Properties":  {
+                                            "Anchored":  true,
+                                            "CanCollide":  false,
+                                            "CastShadow":  false,
+                                            "Color":  [
+                                                          0.961,
+                                                          0.62,
+                                                          0.043
+                                                      ],
+                                            "Material":  "Metal",
+                                            "Size":  [
+                                                         0.025,
+                                                         0.0714,
+                                                         0.0125
+                                                     ],
+                                            "CFrame":  {
+                                                           "CFrame":  {
+                                                                          "position":  [
+                                                                                           -0.1375,
+                                                                                           0,
+                                                                                           0.0062
+                                                                                       ],
+                                                                          "orientation":  [
+                                                                                              [
+                                                                                                  1,
+                                                                                                  0,
+                                                                                                  0
+                                                                                              ],
+                                                                                              [
+                                                                                                  0,
+                                                                                                  1,
+                                                                                                  0
+                                                                                              ],
+                                                                                              [
+                                                                                                  0,
+                                                                                                  0,
+                                                                                                  1
+                                                                                              ]
+                                                                                          ]
+                                                                      }
+                                                       },
+                                            "TopSurface":  "Smooth",
+                                            "BottomSurface":  "Smooth"
+                                        }
+                     },
+                     {
+                         "Name":  "Controller",
+                         "ClassName":  "Part",
+                         "Properties":  {
+                                            "Anchored":  true,
+                                            "CanCollide":  false,
+                                            "CastShadow":  false,
+                                            "Color":  [
+                                                          0.639,
+                                                          0.671,
+                                                          0.722
+                                                      ],
+                                            "Material":  "Metal",
+                                            "Size":  [
+                                                         0.05,
+                                                         0.05,
+                                                         0.0071
+                                                     ],
+                                            "CFrame":  {
+                                                           "CFrame":  {
+                                                                          "position":  [
+                                                                                           -0.075,
+                                                                                           0,
+                                                                                           0.0143
+                                                                                       ],
+                                                                          "orientation":  [
+                                                                                              [
+                                                                                                  1,
+                                                                                                  0,
+                                                                                                  0
+                                                                                              ],
+                                                                                              [
+                                                                                                  0,
+                                                                                                  1,
+                                                                                                  0
+                                                                                              ],
+                                                                                              [
+                                                                                                  0,
+                                                                                                  0,
+                                                                                                  1
+                                                                                              ]
+                                                                                          ]
+                                                                      }
+                                                       },
+                                            "TopSurface":  "Smooth",
+                                            "BottomSurface":  "Smooth"
+                                        }
+                     },
+                     {
+                         "Name":  "NAND1",
+                         "ClassName":  "Part",
+                         "Properties":  {
+                                            "Anchored":  true,
+                                            "CanCollide":  false,
+                                            "CastShadow":  false,
+                                            "Color":  [
+                                                          0.078,
+                                                          0.086,
+                                                          0.098
+                                                      ],
+                                            "Material":  "SmoothPlastic",
+                                            "Size":  [
+                                                         0.0714,
+                                                         0.0571,
+                                                         0.0071
+                                                     ],
+                                            "CFrame":  {
+                                                           "CFrame":  {
+                                                                          "position":  [
+                                                                                           0.0071,
+                                                                                           0,
+                                                                                           0.0143
+                                                                                       ],
+                                                                          "orientation":  [
+                                                                                              [
+                                                                                                  1,
+                                                                                                  0,
+                                                                                                  0
+                                                                                              ],
+                                                                                              [
+                                                                                                  0,
+                                                                                                  1,
+                                                                                                  0
+                                                                                              ],
+                                                                                              [
+                                                                                                  0,
+                                                                                                  0,
+                                                                                                  1
+                                                                                              ]
+                                                                                          ]
+                                                                      }
+                                                       },
+                                            "TopSurface":  "Smooth",
+                                            "BottomSurface":  "Smooth"
+                                        }
+                     },
+                     {
+                         "Name":  "NAND2",
+                         "ClassName":  "Part",
+                         "Properties":  {
+                                            "Anchored":  true,
+                                            "CanCollide":  false,
+                                            "CastShadow":  false,
+                                            "Color":  [
+                                                          0.078,
+                                                          0.086,
+                                                          0.098
+                                                      ],
+                                            "Material":  "SmoothPlastic",
+                                            "Size":  [
+                                                         0.0643,
+                                                         0.0571,
+                                                         0.0071
+                                                     ],
+                                            "CFrame":  {
+                                                           "CFrame":  {
+                                                                          "position":  [
+                                                                                           0.0893,
+                                                                                           0,
+                                                                                           0.0143
+                                                                                       ],
+                                                                          "orientation":  [
+                                                                                              [
+                                                                                                  1,
+                                                                                                  0,
+                                                                                                  0
+                                                                                              ],
+                                                                                              [
+                                                                                                  0,
+                                                                                                  1,
+                                                                                                  0
+                                                                                              ],
+                                                                                              [
+                                                                                                  0,
+                                                                                                  0,
+                                                                                                  1
+                                                                                              ]
+                                                                                          ]
+                                                                      }
+                                                       },
+                                            "TopSurface":  "Smooth",
+                                            "BottomSurface":  "Smooth"
+                                        }
+                     },
+                     {
+                         "Name":  "HeatsinkBar",
+                         "ClassName":  "Part",
+                         "Properties":  {
+                                            "Anchored":  true,
+                                            "CanCollide":  false,
+                                            "CastShadow":  false,
+                                            "Color":  [
+                                                          0.18,
+                                                          0.204,
+                                                          0.243
+                                                      ],
+                                            "Material":  "Metal",
+                                            "Size":  [
+                                                         0.2071,
+                                                         0.0643,
+                                                         0.0089
+                                                     ],
+                                            "CFrame":  {
+                                                           "CFrame":  {
+                                                                          "position":  [
+                                                                                           0.0107,
+                                                                                           0,
+                                                                                           0.0241
+                                                                                       ],
+                                                                          "orientation":  [
+                                                                                              [
+                                                                                                  1,
+                                                                                                  0,
+                                                                                                  0
+                                                                                              ],
+                                                                                              [
+                                                                                                  0,
+                                                                                                  1,
+                                                                                                  0
+                                                                                              ],
+                                                                                              [
+                                                                                                  0,
+                                                                                                  0,
+                                                                                                  1
+                                                                                              ]
+                                                                                          ]
+                                                                      }
+                                                       },
+                                            "TopSurface":  "Smooth",
+                                            "BottomSurface":  "Smooth"
+                                        }
+                     },
+                     {
+                         "Name":  "OrangeLabel",
+                         "ClassName":  "Part",
+                         "Properties":  {
+                                            "Anchored":  true,
+                                            "CanCollide":  false,
+                                            "CastShadow":  false,
+                                            "Color":  [
+                                                          0.976,
+                                                          0.451,
+                                                          0.086
+                                                      ],
+                                            "Material":  "SmoothPlastic",
+                                            "Size":  [
+                                                         0.1714,
+                                                         0.0286,
+                                                         0.0018
+                                                     ],
+                                            "CFrame":  {
+                                                           "CFrame":  {
+                                                                          "position":  [
+                                                                                           0.0071,
+                                                                                           0,
+                                                                                           0.0295
+                                                                                       ],
+                                                                          "orientation":  [
+                                                                                              [
+                                                                                                  1,
+                                                                                                  0,
+                                                                                                  0
+                                                                                              ],
+                                                                                              [
+                                                                                                  0,
+                                                                                                  1,
+                                                                                                  0
+                                                                                              ],
+                                                                                              [
+                                                                                                  0,
+                                                                                                  0,
+                                                                                                  1
+                                                                                              ]
+                                                                                          ]
+                                                                      }
+                                                       },
+                                            "TopSurface":  "Smooth",
+                                            "BottomSurface":  "Smooth"
+                                        }
+                     }
+                 ]
+}

@@ -1,0 +1,58 @@
+name: GameDev CI (Data + Luau + Rojo)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  validate-data:
+    name: Validate Data Pipeline (JSON + CSV)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Validate Agent Skills Integrity
+        run: |
+          if [ -f "scripts/validate-toolkit-skills.py" ] && [ -d ".claude/skills" ]; then
+            python scripts/validate-toolkit-skills.py
+          fi
+      - name: Run Tahap 1 Data Validator
+        run: |
+          if [ -f "tools/validator_otomatis_tahap_1.py" ] && [ -f "data/data_schema_master.json" ]; then
+            python tools/validator_otomatis_tahap_1.py \
+              data/data_schema_master.json \
+              data/scenarios_master_template.csv \
+              data/localization_id_template.csv
+          else
+            echo "Data pipeline files not present yet; skipping."
+          fi
+
+  luau-quality:
+    name: StyLua, Selene & Rojo Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rokit & Pinned Toolchain
+        uses: CompeyDev/setup-rokit@v0.2.1
+      - name: Check Luau Formatting (StyLua)
+        run: |
+          if [ -d "src" ] && [ -n "$(find src -name '*.lua' -o -name '*.luau')" ]; then
+            stylua --check src
+          else
+            echo "No Luau files in src/ yet; skipping StyLua."
+          fi
+      - name: Lint Luau (Selene)
+        run: |
+          if [ -d "src" ] && [ -n "$(find src -name '*.lua' -o -name '*.luau')" ]; then
+            selene src
+          else
+            echo "No Luau files in src/ yet; skipping Selene."
+          fi
+      - name: Build Rojo Place Artifact
+        run: |
+          mkdir -p build src/ReplicatedStorage src/ServerScriptService src/ServerStorage src/StarterPlayer/StarterPlayerScripts
+          rojo build default.project.json -o build/ci-check.rbxl
